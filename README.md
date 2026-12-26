@@ -74,6 +74,30 @@ bash install.sh
 
 ---
 
+## 接入你的本地知识库（零数据库 · 兼容 Obsidian）
+
+无需安装向量数据库或 Embedding 模型，内置纯 Python `BM25 + 中文 2-gram + YAML frontmatter` 检索引擎，**任意 Markdown 文件夹即挂即用**：
+
+1. 打开 `install.sh` 生成的 `local/profile.json`，在 `knowledge_bases` 中指向你的文档目录（如 Obsidian 仓库、项目 docs 或读书笔记文件夹，支持登记任意多个库）：
+   ```json
+   "knowledge_bases": {
+     "notes": {
+       "title": "个人笔记",
+       "path": "~/Documents/ObsidianVault",
+       "description": "项目方案、会议纪要与工作笔记"
+     },
+     "reading": {
+       "title": "读书笔记",
+       "path": "local/kb/reading",
+       "description": "读书摘录（或直接把 .md 放进此目录）"
+     }
+   }
+   ```
+2. 执行 `python3 -m open_jarvis sync-kb` 刷新只读镜像（`python3 -m open_jarvis check` 可查看各库已识别文档数）。
+3. 之后直接在网页控制台或语音/IM 中提问，模型会自动按需检索相关笔记并作答。
+
+---
+
 ## 常用 CLI 命令
 
 ```bash
