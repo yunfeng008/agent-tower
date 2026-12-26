@@ -1,0 +1,43 @@
+{
+  "rules": [
+    {
+      "id": "morning-briefing",
+      "name": "每日 9 点主动早报",
+      "enabled": false,
+      "trigger": "cron",
+      "cron": "0 9 * * *",
+      "action": "briefing"
+    },
+    {
+      "id": "ops-alert-triage",
+      "name": "线上告警自动只读排查（同类合并）",
+      "enabled": false,
+      "trigger": "webhook",
+      "match": {
+        "source": "alert",
+        "event_type": "*",
+        "contains": ["500", "timeout", "OOM", "error"]
+      },
+      "project": "demo-backend",
+      "mode": "plan_then_edit",
+      "agent": "auto",
+      "subject_key": "alert:{project}",
+      "task_template": "收到线上告警【{title}】：{summary}。请先只读排查根因并给出修复方案，待人工拍板后再改动代码。"
+    },
+    {
+      "id": "github-issue-plan",
+      "name": "GitHub Issue 自动出方案",
+      "enabled": false,
+      "trigger": "webhook",
+      "match": {
+        "source": "github",
+        "event_type": "issues"
+      },
+      "project": "demo-backend",
+      "mode": "plan_then_edit",
+      "agent": "auto",
+      "subject_key": "gh-issue:{project}:{title}",
+      "task_template": "收到 GitHub Issue【{title}】({url})：{body}。请先只读分析定位相关文件并产出最小改动方案。"
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "assistant_name": "贾维斯",
+  "owner_name": "主人",
+  "default_city": "北京",
+  "timezone_offset_hours": 8,
+  "persona_notes": "沉稳、聪明、有温度的个人全能智能管家，自然口语化回复，避免 Markdown 表格与冗余星号。",
+  "homophones": {
+    "小爱同学": "小爱音箱"
+  },
+  "knowledge_bases": {
+    "notes": {
+      "title": "个人笔记知识库",
+      "path": "local/kb/notes",
+      "description": "个人项目文档、工作方案与会议纪要 Markdown 知识库"
+    },
+    "reading": {
+      "title": "个人读书笔记",
+      "path": "local/kb/reading",
+      "description": "个人读书笔记与摘录知识库"
+    }
+  },
+  "writer_profile": {
+    "enabled": false,
+    "agent": "zcode",
+    "title": "专栏写作",
+    "role_prompt": "",
+    "workspace": ""
+  }
+}

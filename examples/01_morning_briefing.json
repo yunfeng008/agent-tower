@@ -1,0 +1,13 @@
+{
+  "_comment": "配方 1：每天上午 9 点自动生成早报（天气 + 日历日程 + 未完成待办 + 待审工单），并推送到你启用的企微/飞书/钉钉/微信通道。复制到 local/events.json 并将 enabled 设为 true 即可。",
+  "rules": [
+    {
+      "id": "morning-briefing",
+      "name": "每日 09:00 主动早报",
+      "enabled": true,
+      "trigger": "cron",
+      "cron": "0 9 * * *",
+      "action": "briefing"
+    }
+  ]
+}

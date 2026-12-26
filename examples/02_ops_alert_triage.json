@@ -1,0 +1,21 @@
+{
+  "_comment": "配方 2：线上告警 Webhook 自动排查（同类告警自动合并到同一工单，不重复烧 Token；产出修复方案后子进程退出零 Token 挂起，发企微/飞书卡片等你点同意再动手改代码）。",
+  "rules": [
+    {
+      "id": "ops-alert-triage",
+      "name": "线上异常告警自动排查",
+      "enabled": true,
+      "trigger": "webhook",
+      "match": {
+        "source": "alert",
+        "contains": ["500", "exception", "timeout", "OOM"]
+      },
+      "project": "demo-backend",
+      "mode": "plan_then_edit",
+      "agent": "auto",
+      "subject_key": "ops-alert:{project}",
+      "task_template": "收到告警【{title}】：{summary}。请只读定位根因并给出修复方案，高风险变更请输出 NEED_APPROVAL 交由人工拍板。"
+    }
+  ],
+  "_curl_example": "curl -X POST http://127.0.0.1:8099/api/events/webhook -H 'Content-Type: application/json' -d '{\"source\":\"alert\",\"title\":\"支付接口 500\",\"summary\":\"/api/pay 出现 KeyError\"}'"
+}

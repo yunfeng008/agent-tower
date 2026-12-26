@@ -1,0 +1,23 @@
+{
+  "_comment": "配方 4：腾讯云/轻量服务器 24x7 云端大脑 + 家中 Mac 手脚双态配置片段。合并进云服务器的 local/config.json，并在 Mac 定时运行 scripts/sync_to_cloud.sh 单向镜像本地 Markdown 知识库。",
+  "mode": "cloud",
+  "server": {
+    "host": "0.0.0.0",
+    "port": 8099,
+    "auth_token": "REPLACE_WITH_STRONG_PASSPHRASE"
+  },
+  "cloud_bridge": {
+    "enabled": true,
+    "mac_hub_url": "http://100.x.y.z:8099",
+    "mac_wxbot_url": "http://100.x.y.z:8096",
+    "bridge_token": "REPLACE_WITH_BRIDGE_TOKEN",
+    "probe_timeout_sec": 2
+  },
+  "notifications": {
+    "notify_on": ["awaiting_approval", "done", "failed", "rolled_back"],
+    "wecom_webhook": {
+      "enabled": true,
+      "url": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=YOUR_KEY"
+    }
+  }
+}

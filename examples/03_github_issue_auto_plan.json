@@ -1,0 +1,20 @@
+{
+  "_comment": "配方 3：GitHub / GitLab Issue 自动接活。收到新 Issue 后派给本机已订阅的编码 CLI 只读出方案，审完回复『同意 Txxx』后自动备份快照 + 改代码 + 跑编译/单测门禁，不通过自动回滚。",
+  "rules": [
+    {
+      "id": "github-issue-auto-plan",
+      "name": "GitHub Issue 自动分析与方案规划",
+      "enabled": true,
+      "trigger": "webhook",
+      "match": {
+        "source": "github",
+        "event_type": "issues"
+      },
+      "project": "demo-backend",
+      "mode": "plan_then_edit",
+      "agent": "auto",
+      "subject_key": "issue:{project}:{title}",
+      "task_template": "新 Issue【{title}】({url})：{body}。请先只读排查代码，输出根因分析、涉及文件及最小改动方案。"
+    }
+  ]
+}

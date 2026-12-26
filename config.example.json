@@ -1,0 +1,127 @@
+{
+  "mode": "local",
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8099,
+    "auth_token": "",
+    "auth_token_file": ""
+  },
+  "ai": {
+    "api_base": "https://open.bigmodel.cn/api/coding/paas/v4",
+    "model": "glm-5.4",
+    "reasoner_model": "glm-5.4",
+    "api_key_env": "OPEN_JARVIS_API_KEY",
+    "api_key_file": "local/api.key",
+    "timeout_sec": 40,
+    "disable_thinking_for_fast": true,
+    "vision_api_base": "",
+    "vision_model": "glm-4.6v",
+    "vision_api_key_file": ""
+  },
+  "paths": {
+    "workspace": "~/Projects",
+    "projects_md": "local/projects.md",
+    "data_dir": "local/data",
+    "material_inbox": "local/materials",
+    "second_brain_dir": "local/personal_kb"
+  },
+  "voice": {
+    "tts_voice": "zh-CN-YunxiNeural",
+    "tts_rate": "+8%",
+    "edge_tts_bin": "",
+    "stt_provider": "openai_api",
+    "stt_model": "glm-asr-2512",
+    "stt_api_base": "",
+    "stt_api_key_file": "",
+    "prefer_mac_shengwen": true,
+    "shengwen_port": 8765,
+    "allow_mac_say_fallback": true
+  },
+  "hub": {
+    "max_workers": 3,
+    "read_timeout_sec": 360,
+    "edit_timeout_sec": 900,
+    "write_timeout_sec": 5400,
+    "default_route_order": ["codex", "claude", "minimax", "agy", "zcode", "gemini"],
+    "self_restart_launchd_label": "",
+    "self_deploy_script": "",
+    "external_queues": {},
+    "context_opt": {
+      "prefix_card_enabled": true,
+      "prefix_card_max_chars": 3200,
+      "auto_record_context": true,
+      "warm_session_enabled": true,
+      "warm_session_ttl_sec": 1800,
+      "warm_session_max_turns": 8,
+      "light_read_api_enabled": true,
+      "light_read_max_task_chars": 160,
+      "coalesce_queued_window_sec": 180
+    }
+  },
+  "ops_sentinel": {
+    "disk_min_gb": 20,
+    "alert_cooldown_sec": 14400,
+    "guard_script": "",
+    "guard_hour": 7,
+    "wxbot_launchd_label": ""
+  },
+  "cloud_bridge": {
+    "enabled": false,
+    "mac_hub_url": "",
+    "mac_wxbot_url": "",
+    "bridge_token": "",
+    "probe_timeout_sec": 2
+  },
+  "events": {
+    "cron_enabled": true,
+    "webhook_secret": ""
+  },
+  "memory": {
+    "auto_distill_enabled": true,
+    "hourly_cron": "5 * * * *",
+    "nightly_cron": "0 23 * * *",
+    "max_core_chars": 1800
+  },
+  "skills": {
+    "extra_dirs": []
+  },
+  "notifications": {
+    "notify_on": ["awaiting_approval", "done", "failed", "rolled_back"],
+    "wecom_webhook": {
+      "enabled": false,
+      "url": ""
+    },
+    "wecom_cli": {
+      "enabled": false
+    },
+    "feishu_webhook": {
+      "enabled": false,
+      "url": ""
+    },
+    "dingtalk_webhook": {
+      "enabled": false,
+      "url": ""
+    },
+    "wx_bot": {
+      "enabled": false,
+      "target": "文件传输助手"
+    },
+    "generic_webhook": {
+      "enabled": false,
+      "url": ""
+    }
+  },
+  "connectors": {
+    "apple_jxa": {
+      "enabled": true
+    },
+    "wx_bot": {
+      "enabled": false,
+      "base_url": "http://127.0.0.1:8096"
+    },
+    "wecom": {
+      "enabled": false,
+      "chat_id_file": ""
+    }
+  }
+}

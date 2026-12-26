@@ -1,0 +1,29 @@
+# 本机私有运行数据与密钥（永远不提交到 GitHub）
+local/
+*.key
+*.pem
+*.env
+.env
+.env.*
+
+# 运行时产物、日志与备份
+data/
+logs/
+snapshots/
+tts_audio/
+briefings/
+agent_tickets/
+*.log
+*.tar.gz
+*.mp3
+*.wav
+*.aiff
+
+# Python / macOS / IDE
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.DS_Store
+.idea/
+.vscode/
