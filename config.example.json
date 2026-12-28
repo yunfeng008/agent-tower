@@ -14,6 +14,7 @@
     "api_key_file": "local/api.key",
     "timeout_sec": 40,
     "disable_thinking_for_fast": true,
+    "lazy_tools": true,
     "vision_api_base": "",
     "vision_model": "glm-4.6v",
     "vision_api_key_file": ""

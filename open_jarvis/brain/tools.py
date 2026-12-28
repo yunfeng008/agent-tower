@@ -87,7 +87,64 @@ TOOL_LABELS_ZH: dict[str, str] = {
     "query_wechat_group": "查看微信群记录",
     "send_wechat_group": "准备发微信群消息",
     "control_wechat_bot": "控制微信机器人",
+    "inspect_tool": "查阅扩展工具参数",
+    "invoke_extra_tool": "调用扩展工具",
 }
+
+# 高频常驻核心工具：始终暴露在顶层 Function Calling 列表，其余低频工具与外部 MCP 通过目录按需展开
+CORE_TOOL_NAMES: frozenset[str] = frozenset({
+    "get_weather",
+    "web_search",
+    "remember_fact",
+    "search_memory_archive",
+    "search_knowledge_base",
+    "dispatch_coding_task",
+    "list_coding_tickets",
+    "respond_coding_ticket",
+    "confirm_pending_action",
+})
+
+_META_TOOL_SCHEMAS: tuple[dict[str, Any], ...] = (
+    {
+        "type": "function",
+        "function": {
+            "name": "inspect_tool",
+            "description": "按工具名查看按需扩展工具的完整参数说明（支持逗号分隔一次查多个，或传关键词模糊搜索）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "工具名（如 list_calendar_events 或 mcp__zhipu_reader__webReader）或搜索关键词"},
+                },
+                "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "invoke_extra_tool",
+            "description": "调用按需扩展工具目录中的任意工具（先通过 inspect_tool 确认参数后调用）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "目标扩展工具的精确名称"},
+                    "arguments": {"type": "object", "description": "传给目标工具的参数对象"},
+                },
+                "required": ["name"],
+            },
+        },
+    },
+)
+
+
+def is_lazy_tools_enabled(cfg: dict[str, Any] | None = None) -> bool:
+    """是否启用按需扩展工具层（默认开启；可在 config.json 的 ai.lazy_tools 设为 false 关闭）。"""
+    c = cfg if isinstance(cfg, dict) else load_config()
+    ai = c.get("ai") if isinstance(c.get("ai"), dict) else {}
+    raw = ai.get("lazy_tools", True)
+    if isinstance(raw, str):
+        return raw.strip().lower() not in ("0", "false", "no", "off")
+    return bool(raw)
 
 
 def _pending_path() -> str:
@@ -400,6 +457,114 @@ def build_tool_schemas() -> list[dict[str, Any]]:
     return schemas
 
 
+def build_active_tool_schemas(*, lazy: bool | None = None, cfg: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """构造实际发送给大模型的 Function Calling 工具列表（开启按需层时固定暴露高频核心 + 2 个元工具，不破坏前缀缓存）。"""
+    all_schemas = build_tool_schemas()
+    use_lazy = is_lazy_tools_enabled(cfg) if lazy is None else bool(lazy)
+    if not use_lazy:
+        return all_schemas
+    core = [s for s in all_schemas if str((s.get("function") or {}).get("name") or "") in CORE_TOOL_NAMES]
+    extra_count = len(all_schemas) - len(core)
+    if extra_count <= 2:
+        return all_schemas
+    return core + list(_META_TOOL_SCHEMAS)
+
+
+def build_extra_tools_catalog(*, lazy: bool | None = None, cfg: dict[str, Any] | None = None) -> str:
+    """生成按需扩展工具的紧凑目录，注入系统提示词供模型按需查参数并调用。"""
+    use_lazy = is_lazy_tools_enabled(cfg) if lazy is None else bool(lazy)
+    if not use_lazy:
+        return ""
+    all_schemas = build_tool_schemas()
+    extras = [s for s in all_schemas if str((s.get("function") or {}).get("name") or "") not in CORE_TOOL_NAMES]
+    if len(extras) <= 2:
+        return ""
+    lines = [
+        "【按需扩展工具目录（未放进默认工具列表；需要时先调 inspect_tool(name) 查参数，再调 invoke_extra_tool(name, arguments) 执行）】"
+    ]
+    for s in extras:
+        fn = s.get("function") or {}
+        name = str(fn.get("name") or "").strip()
+        desc = re.sub(r"\s+", " ", str(fn.get("description") or name)).strip()
+        if len(desc) > 36:
+            desc = desc[:35] + "…"
+        lines.append(f"- {name}: {desc}")
+    return "\n".join(lines)
+
+
+def inspect_tool(name: str) -> str:
+    """返回指定工具的完整参数 Schema（支持逗号分隔多个名称，未精确命中时自动模糊推荐）。"""
+    raw = (name or "").strip()
+    if not raw:
+        return "请提供要查询的工具名或关键词。"
+    all_schemas = build_tool_schemas()
+    by_name = {
+        str((s.get("function") or {}).get("name") or ""): (s.get("function") or {})
+        for s in all_schemas
+    }
+    queries = [p.strip() for p in re.split(r"[,，;；\s]+", raw) if p.strip()][:4]
+    exact_hits: list[dict[str, Any]] = []
+    missing: list[str] = []
+    for q in queries:
+        if q in by_name:
+            fn = by_name[q]
+            exact_hits.append({
+                "name": fn.get("name"),
+                "description": fn.get("description"),
+                "parameters": fn.get("parameters"),
+            })
+        else:
+            missing.append(q)
+    if exact_hits:
+        out = json.dumps(exact_hits[0] if len(exact_hits) == 1 else exact_hits, ensure_ascii=False)
+        if missing:
+            out += f"\n（未找到：{', '.join(missing)}）"
+        return out
+
+    # 未精确命中时做大小写不敏感模糊匹配，防止模型记错名字卡住
+    low_q = raw.lower()
+    cands: list[str] = []
+    for tname, fn in by_name.items():
+        hay = f"{tname} {fn.get('description', '')}".lower()
+        if any(tok.lower() in hay for tok in queries) or low_q in hay:
+            cands.append(f"- {tname}: {str(fn.get('description') or '')[:48]}")
+    if cands:
+        return "未精确匹配该工具名，可能想查：\n" + "\n".join(cands[:8]) + "\n请用精确工具名再次调用 inspect_tool。"
+    return f"未找到名为「{raw}」的可用工具，请对照系统提示词中的【按需扩展工具目录】确认工具名。"
+
+
+def _unwrap_meta_tool_call(name: str, args: dict[str, Any]) -> tuple[str, dict[str, Any], str | None]:
+    """解包 invoke_extra_tool，确保真实目标工具与参数完整经过污点护栏与不可信数据隔离。"""
+    if name != "invoke_extra_tool":
+        return name, args if isinstance(args, dict) else {}, None
+    a = args if isinstance(args, dict) else {}
+    real_name = str(a.get("name") or "").strip()
+    if not real_name:
+        return "", {}, "invoke_extra_tool 缺少必填参数 name（目标工具名）。"
+    if real_name in ("inspect_tool", "invoke_extra_tool"):
+        return "", {}, f"不允许通过 invoke_extra_tool 递归调用元工具：{real_name}。"
+    raw_args = a.get("arguments")
+    if raw_args is None:
+        real_args: dict[str, Any] = {}
+    elif isinstance(raw_args, dict):
+        real_args = raw_args
+    elif isinstance(raw_args, str):
+        s = raw_args.strip()
+        if not s:
+            real_args = {}
+        else:
+            try:
+                parsed = json.loads(s)
+            except Exception as exc:
+                return "", {}, f"invoke_extra_tool 的 arguments JSON 解析失败：{exc}"
+            if not isinstance(parsed, dict):
+                return "", {}, "invoke_extra_tool 的 arguments 必须是 JSON 对象。"
+            real_args = parsed
+    else:
+        return "", {}, "invoke_extra_tool 的 arguments 必须是 JSON 对象。"
+    return real_name, real_args, None
+
+
 def execute_tool(name: str, args: dict[str, Any]) -> str:
     try:
         if name == "get_weather":
@@ -634,7 +799,15 @@ def execute_tool(name: str, args: dict[str, Any]) -> str:
         return f"工具 {name} 执行异常：{exc}"
 
 
-def _tool_display_label(fn_name: str) -> str:
+def _tool_display_label(fn_name: str, fn_args: dict[str, Any] | None = None) -> str:
+    a = fn_args if isinstance(fn_args, dict) else {}
+    if fn_name == "inspect_tool":
+        target = str(a.get("name") or "").strip()
+        return f"查阅工具说明（{target}）" if target else "查阅扩展工具参数"
+    if fn_name == "invoke_extra_tool":
+        target = str(a.get("name") or "").strip()
+        if target and target not in ("inspect_tool", "invoke_extra_tool"):
+            return _tool_display_label(target)
     if fn_name in TOOL_LABELS_ZH:
         return TOOL_LABELS_ZH[fn_name]
     if fn_name.startswith("mcp__"):
@@ -647,14 +820,19 @@ def _tool_display_label(fn_name: str) -> str:
 
 def _execute_tool_with_guard(name: str, args: dict[str, Any], tainted_sources: list[str]) -> str:
     """带运行时污点护栏与不可信数据隔离边界的工具执行入口。"""
+    if name == "inspect_tool":
+        return inspect_tool(str((args or {}).get("name") or ""))
+    real_name, real_args, unwrap_err = _unwrap_meta_tool_call(name, args)
+    if unwrap_err:
+        return unwrap_err
     if tainted_sources:
-        blocked, reason = security.is_high_risk_tool_call(name, args)
+        blocked, reason = security.is_high_risk_tool_call(real_name, real_args)
         if blocked:
-            return security.build_taint_block_message(name, reason, tainted_sources)
-    raw_out = execute_tool(name, args)
-    if security.is_untrusted_tool(name):
-        tainted_sources.append(name)
-        return security.wrap_untrusted_content(name, str(raw_out), max_chars=2200)
+            return security.build_taint_block_message(real_name, reason, tainted_sources)
+    raw_out = execute_tool(real_name, real_args)
+    if security.is_untrusted_tool(real_name):
+        tainted_sources.append(real_name)
+        return security.wrap_untrusted_content(real_name, str(raw_out), max_chars=2200)
     return str(raw_out)
 
 
@@ -731,12 +909,16 @@ def build_system_prompt(*, thread_title: str = "主聊天", is_side: bool = Fals
         sections.append(agents_brief)
     if wx_st.get("running") and wx_st.get("allowed_chats"):
         sections.append("【已接入微信白名单群】" + "、".join(str(x) for x in wx_st["allowed_chats"]) + "（调微信工具时请优先使用精确白名单群名）")
-    mcp_srvs = [s for s in mcp_client.list_mcp_servers_public() if s.get("enabled") and s.get("tool_count")]
-    if mcp_srvs:
-        sections.append(
-            "【已接入标准 MCP 外部服务】\n"
-            + "\n".join(f"- {s['name']}（{s['tool_count']} 个工具：{', '.join(s.get('tools_preview') or [])}）" for s in mcp_srvs[:6])
-        )
+    extra_catalog = build_extra_tools_catalog()
+    if extra_catalog:
+        sections.append(extra_catalog)
+    else:
+        mcp_srvs = [s for s in mcp_client.list_mcp_servers_public() if s.get("enabled") and s.get("tool_count")]
+        if mcp_srvs:
+            sections.append(
+                "【已接入标准 MCP 外部服务】\n"
+                + "\n".join(f"- {s['name']}（{s['tool_count']} 个工具：{', '.join(s.get('tools_preview') or [])}）" for s in mcp_srvs[:6])
+            )
     if tk_brief:
         sections.append(tk_brief)
     pending = _load_pending()
@@ -772,10 +954,10 @@ def _llm_payload(cfg: dict[str, Any], messages: list[dict[str, Any]], *, stream:
     return api_base + "/chat/completions", key, payload
 
 
-def run_chat_with_tools(messages: list[dict[str, Any]], *, max_rounds: int = 4) -> tuple[bool, str]:
+def run_chat_with_tools(messages: list[dict[str, Any]], *, max_rounds: int = 5) -> tuple[bool, str]:
     cfg = load_config()
     timeout = int((cfg.get("ai") or {}).get("timeout_sec") or 40)
-    tools = build_tool_schemas()
+    tools = build_active_tool_schemas(cfg=cfg) if max_rounds > 0 else []
     convo = list(messages)
     tainted_sources: list[str] = []
     for r_idx in range(max_rounds + 1):
@@ -806,11 +988,11 @@ def run_chat_with_tools(messages: list[dict[str, Any]], *, max_rounds: int = 4) 
     return True, "查阅信息较多，请再简短确认重点。"
 
 
-def stream_chat_with_tools(messages: list[dict[str, Any]], *, max_rounds: int = 4):
+def stream_chat_with_tools(messages: list[dict[str, Any]], *, max_rounds: int = 5):
     """流式多轮推理生成器，依次 yield ('tool', label) / ('delta', text) / ('done', full) / ('error', err)。"""
     cfg = load_config()
     timeout = int((cfg.get("ai") or {}).get("timeout_sec") or 40)
-    tools = build_tool_schemas()
+    tools = build_active_tool_schemas(cfg=cfg) if max_rounds > 0 else []
     convo = list(messages)
     tainted_sources: list[str] = []
     for r_idx in range(max_rounds + 1):
@@ -864,11 +1046,11 @@ def stream_chat_with_tools(messages: list[dict[str, Any]], *, max_rounds: int = 
         convo.append({"role": "assistant", "content": "".join(content_parts) or "", "tool_calls": ordered})
         for tc in ordered:
             fn_name = str(tc["function"].get("name") or "")
-            yield ("tool", _tool_display_label(fn_name))
             try:
                 fn_args = json.loads(tc["function"].get("arguments") or "{}")
             except Exception:
                 fn_args = {}
+            yield ("tool", _tool_display_label(fn_name, fn_args))
             out = _execute_tool_with_guard(fn_name, fn_args, tainted_sources)
             convo.append({"role": "tool", "tool_call_id": tc.get("id", ""), "content": str(out)[:2400]})
     yield ("done", "刚刚查阅的信息较多，请您再简短确认重点。")
