@@ -1497,6 +1497,66 @@ class OpenJarvisCoreTests(unittest.TestCase):
         self.assertEqual(tools._tool_display_label("invoke_extra_tool", {"name": "manage_schedules"}), "管理定时提醒与网页盯盘")
         self.assertIn("manage_schedules", tools._tool_display_label("inspect_tool", {"name": "manage_schedules"}))
 
+    def test_file_oscillation_brake_and_process_stop(self):
+        import time
+        from open_jarvis.hub import control_tower
+
+        target = os.path.join(self.proj_be, "app.py")
+
+        def _write(content: str, tick: int) -> None:
+            with open(target, "w", encoding="utf-8") as f:
+                f.write(content)
+            ns = time.time_ns() + tick * 10_000_000
+            os.utime(target, ns=(ns, ns))
+
+        _write("VERSION = 'A'\n", 1)
+        init_manifest = control_tower._scan_dir_manifest(self.proj_be)
+        brake = control_tower.FileOscillationBrake(self.proj_be, init_manifest, min_revisits=2)
+        self.assertIsNone(brake.poll())
+
+        # 仅 touch 时间戳不改内容，不误触发
+        os.utime(target, ns=(time.time_ns() + 20_000_000, time.time_ns() + 20_000_000))
+        self.assertIsNone(brake.poll())
+
+        # A -> B -> A（仅 1 次回退），不误触发
+        _write("VERSION = 'B'\n", 3)
+        self.assertIsNone(brake.poll())
+        _write("VERSION = 'A'\n", 4)
+        self.assertIsNone(brake.poll())
+
+        # A -> B -> A -> B（第 2 次回到历史版本），精准触发刹车
+        _write("VERSION = 'B'\n", 5)
+        hit = brake.poll()
+        self.assertIsNotNone(hit)
+        self.assertEqual(hit["file"], "app.py")
+        self.assertEqual(hit["revisits"], 2)
+        self.assertIn("→", hit["trace"])
+
+        # 子进程实时中止验证：在后台反复翻写同一文件时应远早于超时被刹停
+        script = (
+            "import os, time\n"
+            f"p = {target!r}\n"
+            "for i, c in enumerate(['X', 'Y', 'X', 'Y', 'X', 'Y']):\n"
+            "    open(p, 'w').write(c)\n"
+            "    ns = time.time_ns() + (i + 10) * 10_000_000\n"
+            "    os.utime(p, ns=(ns, ns))\n"
+            "    time.sleep(0.25)\n"
+            "time.sleep(10)\n"
+        )
+        proc = subprocess.Popen([sys.executable, "-c", script])
+        live_brake = control_tower.FileOscillationBrake(
+            self.proj_be,
+            control_tower._scan_dir_manifest(self.proj_be),
+            min_revisits=2,
+        )
+        rc, timed_out, p_hit = control_tower._wait_process_with_brake(
+            proc, timeout_sec=10.0, brake=live_brake, poll_sec=0.12
+        )
+        self.assertFalse(timed_out)
+        self.assertEqual(rc, -2)
+        self.assertIsNotNone(p_hit)
+        self.assertEqual(p_hit["file"], "app.py")
+
     def test_privacy_audit_passes(self):
         p = subprocess.run(
             ["/usr/bin/python3", os.path.join(REPO_ROOT, "scripts", "privacy_audit.py")],

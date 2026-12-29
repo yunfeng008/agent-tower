@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import os
 import re
@@ -86,7 +87,7 @@ def _ticket_events_path(tid: str) -> str:
 def _infer_event_node_type(kind: str) -> str:
     """将事件类型映射为 forkmap 风格节点类型（step / fork / dead_end / done）。"""
     k = (kind or "").strip().lower()
-    if k in {"suspended_zero_token", "fork_requested", "need_approval"}:
+    if k in {"suspended_zero_token", "fork_requested", "need_approval", "oscillation_braked"}:
         return "fork"
     if k in {"failed", "rolled_back", "gate_blocked", "rejected", "research_failed", "research_error", "dead_end", "chain_broken"}:
         return "dead_end"
@@ -492,6 +493,135 @@ def _diff_manifests(before: dict[str, int], after: dict[str, int]) -> tuple[list
     changed = [rel for rel, mt in after.items() if before.get(rel) != mt]
     created = [rel for rel in after if rel not in before]
     return sorted(changed), sorted(created)
+
+
+def _hash_file_sha1(path: str) -> str:
+    """计算单个文件的 SHA-1 摘要（读失败返回空串）。"""
+    try:
+        h = hashlib.sha1()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(65536), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except Exception:
+        return ""
+
+
+class FileOscillationBrake:
+    """单轮执行期实时防震荡刹车（参考 vibebrake，纯标准库、跨 CLI 通用）。
+
+    仅在文件 mtime 变化时重算 SHA-1，检测 A -> B -> A -> B 来回翻改（默认回到历史
+    非当前旧版本 >= 2 次才触发，避免误杀正常的单次 git checkout 回退）。
+    """
+
+    def __init__(
+        self,
+        project_dir: str,
+        initial_manifest: dict[str, int] | None = None,
+        *,
+        min_revisits: int = 2,
+        prehash_max_files: int = 400,
+    ) -> None:
+        self.project_dir = os.path.abspath(project_dir)
+        self.min_revisits = max(1, int(min_revisits))
+        self._mtimes: dict[str, int] = dict(initial_manifest or {})
+        self._last_hash: dict[str, str] = {}
+        self._seen_hashes: dict[str, set[str]] = {}
+        self._revisits: dict[str, int] = {}
+        self._history_seq: dict[str, list[str]] = {}
+        self.triggered: dict[str, Any] | None = None
+
+        # 对中小型目录预哈希基线版本 A，确保首次 A -> B -> A -> B 即能精准捕获
+        if self._mtimes and len(self._mtimes) <= prehash_max_files:
+            for rel in self._mtimes:
+                dg = _hash_file_sha1(os.path.join(self.project_dir, rel))
+                if dg:
+                    self._last_hash[rel] = dg
+                    self._seen_hashes[rel] = {dg}
+                    self._history_seq[rel] = [dg[:6]]
+
+    def poll(self) -> dict[str, Any] | None:
+        if self.triggered is not None:
+            return self.triggered
+        cur_manifest = _scan_dir_manifest(self.project_dir)
+        for rel, mt in cur_manifest.items():
+            if self._mtimes.get(rel) == mt and rel in self._last_hash:
+                continue
+            dg = _hash_file_sha1(os.path.join(self.project_dir, rel))
+            self._mtimes[rel] = mt
+            if not dg:
+                continue
+            last = self._last_hash.get(rel)
+            if last is None:
+                self._last_hash[rel] = dg
+                self._seen_hashes[rel] = {dg}
+                self._history_seq[rel] = [dg[:6]]
+                continue
+            if dg == last:
+                # 仅 touch 时间戳或重复写入相同内容，不计为版本翻转
+                continue
+            seen = self._seen_hashes.setdefault(rel, set())
+            seq = self._history_seq.setdefault(rel, [])
+            is_revisit = dg in seen
+            seen.add(dg)
+            self._last_hash[rel] = dg
+            seq.append(dg[:6])
+            if len(seq) > 8:
+                del seq[:-8]
+            if is_revisit:
+                cnt = self._revisits.get(rel, 0) + 1
+                self._revisits[rel] = cnt
+                if cnt >= self.min_revisits:
+                    self.triggered = {
+                        "file": rel,
+                        "revisits": cnt,
+                        "trace": " → ".join(seq[-6:]),
+                    }
+                    return self.triggered
+        return None
+
+
+def _terminate_process(proc: subprocess.Popen[Any]) -> None:
+    try:
+        proc.terminate()
+        proc.wait(timeout=5)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+def _wait_process_with_brake(
+    proc: subprocess.Popen[Any],
+    *,
+    timeout_sec: float,
+    brake: FileOscillationBrake | None = None,
+    poll_sec: float = 4.0,
+) -> tuple[int, bool, dict[str, Any] | None]:
+    """等待子进程结束；若传入 brake 则按 poll_sec 周期检查文件震荡并在命中时立即中止。"""
+    if brake is None:
+        try:
+            return proc.wait(timeout=timeout_sec), False, None
+        except subprocess.TimeoutExpired:
+            _terminate_process(proc)
+            return -1, True, None
+
+    deadline = time.monotonic() + max(0.1, float(timeout_sec))
+    step = max(0.05, float(poll_sec))
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            _terminate_process(proc)
+            return -1, True, None
+        try:
+            rc = proc.wait(timeout=min(step, remaining))
+            return rc, False, None
+        except subprocess.TimeoutExpired:
+            hit = brake.poll()
+            if hit is not None:
+                _terminate_process(proc)
+                return -2, False, hit
 
 
 def create_snapshot(tid: str, project_dir: str) -> tuple[str, dict[str, int]]:
@@ -933,8 +1063,9 @@ def _execute_ticket_phase(tid: str, phase: str, user_feedback: str = "") -> None
                 append_ticket_event(tid, "light_api_fastpath", "轻量只读任务直走低成本 API 完成，节省 CLI 冷启动 Token")
 
         if handled_by_api:
-            pass
+            brake_hit = None
         elif isinstance(qspec, dict) and qspec.get("enabled"):
+            brake_hit = None
             rc, output, timed_out = _run_external_queue(
                 ticket, qspec, phase=phase, project_dir=project_dir, user_feedback=user_feedback, timeout_sec=timeout_sec
             )
@@ -942,7 +1073,12 @@ def _execute_ticket_phase(tid: str, phase: str, user_feedback: str = "") -> None
             prompt = _build_agent_prompt(ticket, phase, user_feedback=user_feedback)
             warm_sid = parsed_session_id or _copt.get_warm_session(project_dir, agent_id, readonly)
 
-            def _invoke_cli(use_sid: str) -> tuple[int, str, bool]:
+            brake_hit: dict[str, Any] | None = None
+            brake_enabled = bool(hub_cfg.get("oscillation_brake_enabled", True))
+            brake_poll_sec = float(hub_cfg.get("oscillation_poll_sec", 4.0) or 4.0)
+            brake_min_revisits = int(hub_cfg.get("oscillation_min_revisits", 2) or 2)
+
+            def _invoke_cli(use_sid: str) -> tuple[int, str, bool, dict[str, Any] | None]:
                 cmd, env = registry.build_agent_command(
                     agent_id,
                     prompt=prompt,
@@ -952,37 +1088,39 @@ def _execute_ticket_phase(tid: str, phase: str, user_feedback: str = "") -> None
                     image_paths=list(ticket.get("image_paths") or []),
                 )
                 run_out = os.path.join(_logs_dir(), f"{tid}.{phase}.tmp.log")
-                _rc, _out, _to = -1, "", False
+                _rc, _out, _to, _hit = -1, "", False, None
+                brake = (
+                    FileOscillationBrake(project_dir, before_manifest, min_revisits=brake_min_revisits)
+                    if (brake_enabled and not readonly and not is_write and before_manifest is not None)
+                    else None
+                )
                 try:
                     with open(run_out, "w", encoding="utf-8", errors="replace") as out_f:
                         proc = subprocess.Popen(
                             cmd, cwd=project_dir, env=env, stdin=subprocess.DEVNULL, stdout=out_f, stderr=subprocess.STDOUT
                         )
-                        try:
-                            _rc = proc.wait(timeout=timeout_sec)
-                        except subprocess.TimeoutExpired:
-                            _to = True
-                            try:
-                                proc.terminate()
-                                proc.wait(timeout=5)
-                            except Exception:
-                                proc.kill()
+                        _rc, _to, _hit = _wait_process_with_brake(
+                            proc,
+                            timeout_sec=timeout_sec,
+                            brake=brake,
+                            poll_sec=brake_poll_sec,
+                        )
                     if os.path.isfile(run_out):
                         with open(run_out, encoding="utf-8", errors="replace") as rf:
                             _out = rf.read().strip()
                         os.remove(run_out)
                 except Exception as exc:
                     _out = f"执行异常：{exc}"
-                return _rc, _out, _to
+                return _rc, _out, _to, _hit
 
             try:
-                rc, raw_output, timed_out = _invoke_cli(warm_sid)
-                # 热会话复用失败时自动清空旧 session_id 并无历史重试一次，避免假失败
-                if warm_sid and not timed_out and rc != 0:
+                rc, raw_output, timed_out, brake_hit = _invoke_cli(warm_sid)
+                # 热会话复用失败时自动清空旧 session_id 并无历史重试一次，避免假失败（防震荡刹车命中时不自动重试）
+                if warm_sid and not timed_out and not brake_hit and rc != 0:
                     _copt.clear_warm_session(project_dir, agent_id, readonly)
                     parsed_session_id = ""
                     append_ticket_event(tid, "warm_session_reset", f"热会话 {warm_sid[:12]} 失效，已自动清空并冷启动重试")
-                    rc, raw_output, timed_out = _invoke_cli("")
+                    rc, raw_output, timed_out, brake_hit = _invoke_cli("")
             except Exception as exc:
                 ticket["status"] = "failed"
                 ticket["result_summary"] = str(exc)
@@ -1008,6 +1146,37 @@ def _execute_ticket_phase(tid: str, phase: str, user_feedback: str = "") -> None
             ticket["session_id"] = parsed_session_id
         ticket["log_path"] = log_path
         ticket["elapsed_sec"] = elapsed
+
+        if brake_hit:
+            b_file = str(brake_hit.get("file") or "")
+            b_trace = str(brake_hit.get("trace") or "")
+            b_revisits = int(brake_hit.get("revisits") or 0)
+            msg = (
+                f"实时防震荡刹车已中止 {agent_id}（零 Token 等待拍板）："
+                f"文件 `{b_file}` 在版本间反复翻转 {b_revisits} 次（{b_trace}）。"
+            )
+            rounds = list(ticket.get("rounds") or [])
+            rounds.append({"phase": phase, "agent": agent_id, "rc": -2, "elapsed": elapsed, "summary": msg})
+            ticket["rounds"] = rounds[-6:]
+            ticket["status"] = "awaiting_approval"
+            ticket["approval_kind"] = "oscillation_brake"
+            ticket["approval_prompt"] = msg + "（回 1 继续当前改动，回 0 取消并保留快照，或回复「回滚」恢复改前状态）"
+            ticket["approval_options"] = [
+                {"key": "A", "label": "保持当前改动并继续排查修改"},
+                {"key": "B", "label": "换其他思路从头审视（勿在原版本间反复切换）"},
+            ]
+            ticket["result_summary"] = msg
+            _record_dead_end(
+                ticket,
+                f"文件 {b_file} 在旧版本间震荡（{b_trace}）",
+                reason=f"触发实时刹车（revisits={b_revisits}），已中止子进程止损",
+                agent=agent_id,
+                phase=phase,
+            )
+            _save_ticket(ticket)
+            append_ticket_event(tid, "oscillation_braked", msg, {"brake": brake_hit})
+            notifier.notify_ticket_event(ticket, "awaiting_approval")
+            return
 
         if timed_out:
             rounds = list(ticket.get("rounds") or [])
