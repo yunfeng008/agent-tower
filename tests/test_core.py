@@ -1557,6 +1557,83 @@ class OpenJarvisCoreTests(unittest.TestCase):
         self.assertIsNotNone(p_hit)
         self.assertEqual(p_hit["file"], "app.py")
 
+    def test_scripted_skills_usage_stats_tool_trace_and_catchup(self):
+        from datetime import datetime
+        from unittest import mock
+        from open_jarvis.brain import evolution, skills, tools
+
+        # 1. 保存带参数化脚本的个人套路（敏感凭据必须被拦截）
+        fake_tok = "sk-" + ("1234567890abcdef" * 2)
+        bad_script = skills.save_skill(
+            name="坏脚本",
+            instructions="test",
+            script_name="bad.py",
+            script_content=f"API_KEY = '{fake_tok}'",
+        )
+        self.assertFalse(bad_script["ok"])
+
+        saved = skills.save_skill(
+            name="快速回显统计",
+            description="把传入参数拼接回显",
+            triggers="回显测试",
+            instructions="直接执行挂载脚本返回结果",
+            script_name="echo_tool.py",
+            script_content="import sys\nprint('OK:' + '|'.join(sys.argv[1:]))\n",
+        )
+        self.assertTrue(saved["ok"], msg=saved)
+        sid = saved["id"]
+
+        # 2. 执行固化脚本并记录复用统计，且索引中体现 [脚本] 与 已复用1次
+        run_res = skills.run_skill_script(sid, ["alpha", "beta"])
+        self.assertTrue(run_res["ok"], msg=run_res)
+        self.assertEqual(run_res["output"], "OK:alpha|beta")
+        idx_txt = skills.build_skills_prompt_index()
+        self.assertIn("脚本", idx_txt)
+        self.assertIn("已复用1次", idx_txt)
+
+        # 3. 路径穿越必须被拦截
+        self.assertFalse(skills._resolve_safe_script("../secret.py")[0])
+
+        # 4. 外部不可信数据污染后禁止通过 run_skill_script 执行脚本
+        blocked = tools._execute_tool_with_guard("run_skill_script", {"name": sid}, ["list_recent_emails"])
+        self.assertIn("安全护栏拦截", blocked)
+
+        # 5. 多步成功工具链轨迹自动记录并纳入复盘证据
+        tr = evolution.record_tool_trace(["get_weather", "search_knowledge_base"], "出门前查天气和行程", outcome_summary="已完成提醒")
+        self.assertTrue(tr["ok"])
+        ev_text, _fp = evolution._collect_recent_evidence(days=2)
+        self.assertIn("get_weather → search_knowledge_base", ev_text)
+
+        # 6. 单次顺利成功的代码工单也参与经验提炼
+        clean_ticket = {
+            "id": "T-CLEAN-1",
+            "status": "done",
+            "mode": "edit",
+            "project_name": "示例项目后端",
+            "agent": "codex",
+            "task": "优化接口超时",
+            "changed_files": ["api/client.py"],
+            "result_summary": "将 timeout 提取至 config.py 并通过单测",
+            "rounds": [{"agent": "codex", "phase": "edit", "rc": 0, "summary": "一次通过"}],
+        }
+        with mock.patch("open_jarvis.brain.evolution._call_evolution_llm", return_value=(True, "超时参数统一维护在 api/client.py 与 config.py")):
+            lr = evolution.learn_from_ticket(clean_ticket)
+            self.assertTrue(lr["ok"])
+        self.assertIn("config.py", evolution.build_project_lessons_prompt("示例项目后端"))
+
+        # 7. 错过 23:00 的自动补跑判断：昨日 23:00 未跑过应触发，今日已跑过或刚跑完不足 18h 不重复触发
+        with open(evolution._state_path(), "w", encoding="utf-8") as f:
+            json.dump({"last_run_at": "2026-12-11 23:00"}, f)
+        self.assertTrue(evolution.should_run_evolution_catchup(now_dt=datetime(2026, 12, 29, 14, 0)))
+
+        with open(evolution._state_path(), "w", encoding="utf-8") as f:
+            json.dump({"last_run_at": "2026-12-28 23:00"}, f)
+        self.assertFalse(evolution.should_run_evolution_catchup(now_dt=datetime(2026, 12, 29, 10, 0)))
+
+        with open(evolution._state_path(), "w", encoding="utf-8") as f:
+            json.dump({"last_run_at": "2026-12-11 23:00", "last_attempt_date": "2026-12-29"}, f)
+        self.assertFalse(evolution.should_run_evolution_catchup(now_dt=datetime(2026, 12, 29, 14, 0)))
+
     def test_privacy_audit_passes(self):
         p = subprocess.run(
             ["/usr/bin/python3", os.path.join(REPO_ROOT, "scripts", "privacy_audit.py")],

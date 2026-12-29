@@ -28,6 +28,7 @@ ALWAYS_BLOCKED_WHEN_TAINTED: frozenset[str] = frozenset({
     "control_wechat_bot",
     "confirm_pending_action",
     "respond_coding_ticket",
+    "run_skill_script",
 })
 
 _ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]")

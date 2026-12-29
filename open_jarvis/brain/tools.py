@@ -76,6 +76,7 @@ TOOL_LABELS_ZH: dict[str, str] = {
     "confirm_pending_action": "执行已确认操作",
     "manage_schedules": "管理定时提醒与网页盯盘",
     "load_personal_skill": "加载个人工作流套路",
+    "run_skill_script": "执行已固化套路脚本",
     "manage_personal_skill": "保存或管理个人套路",
     "manage_evolution": "自进化复盘与技能建议管理",
     "list_reminders": "查看 Apple 提醒事项",
@@ -424,7 +425,8 @@ def build_tool_schemas() -> list[dict[str, Any]]:
         {"type": "function", "function": {"name": "start_deep_research", "description": "把需要多方查网页、比价、竞品对比或深入调研的长任务丢到控制塔后台异步执行，自动生成带参考链接的 Markdown 报告并在完成后通知主人。", "parameters": {"type": "object", "properties": {"task": {"type": "string", "description": "具体调研问题、对比维度或要分析的网页链接"}}, "required": ["task"]}}},
         {"type": "function", "function": {"name": "manage_schedules", "description": "管理集中式定时提醒、每日早报、周期 AI 任务与网页变更盯盘（action: list/create/toggle/delete/run_now）。when 支持中文自然语言如“明天下午3点”“30分钟后”“每天07:30”“每周五17:00”“每2小时”或标准 Cron。", "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["list", "create", "toggle", "delete", "run_now"]}, "title": {"type": "string"}, "when": {"type": "string"}, "kind": {"type": "string", "enum": ["reminder", "briefing", "web_watch", "agent_prompt"]}, "content": {"type": "string", "description": "提醒正文、盯盘关注重点或周期 AI 提示词"}, "url": {"type": "string", "description": "web_watch 盯盘目标网址"}, "sync_apple": {"type": "boolean", "description": "为 reminder 时是否同时写入 Apple 提醒事项"}, "schedule_id": {"type": "string"}}, "required": ["action"]}}},
         {"type": "function", "function": {"name": "load_personal_skill", "description": "按名称或 ID 读取主人已沉淀的个人套路（Personal Skill）完整 SOP 步骤并严格照做。", "parameters": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}}},
-        {"type": "function", "function": {"name": "manage_personal_skill", "description": "列出、新建、更新或删除主人的个人套路（Personal Skills）。当主人说“以后按这个流程做/记成套路”时调用 create/update。", "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["list", "create", "update", "delete"]}, "name": {"type": "string"}, "description": {"type": "string"}, "triggers": {"type": "string", "description": "逗号分隔的触发词"}, "instructions": {"type": "string", "description": "完整步骤与输出要求"}, "skill_id": {"type": "string"}}, "required": ["action"]}}},
+        {"type": "function", "function": {"name": "run_skill_script", "description": "直接执行个人套路挂载的白名单固化脚本（local/skills/scripts/*.py 或 .sh），零推理步骤提速完成重复操作。", "parameters": {"type": "object", "properties": {"name": {"type": "string", "description": "套路名称或 ID"}, "args": {"type": "array", "items": {"type": "string"}, "description": "可选：传给脚本的参数列表"}}, "required": ["name"]}}},
+        {"type": "function", "function": {"name": "manage_personal_skill", "description": "列出、新建、更新或删除主人的个人套路（Personal Skills）。支持可选挂载 scripts/ 下的 .py/.sh 固化脚本。当主人说“以后按这个流程做/记成套路”时调用 create/update。", "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["list", "create", "update", "delete"]}, "name": {"type": "string"}, "description": {"type": "string"}, "triggers": {"type": "string", "description": "逗号分隔的触发词"}, "instructions": {"type": "string", "description": "完整步骤与输出要求"}, "skill_id": {"type": "string"}, "script_name": {"type": "string", "description": "可选：固化脚本文件名（如 check_disk.py）"}, "script_content": {"type": "string", "description": "可选：固化脚本内容（不含敏感凭据）"}}, "required": ["action"]}}},
         {"type": "function", "function": {"name": "manage_evolution", "description": "管理自进化闭环：查看待采纳技能进化建议(list)、立即执行自进化复盘(run)、采纳建议(accept)、忽略建议(dismiss)，或在发现主人对常用做法提出纠偏时主动提出升级/新建套路建议(propose)。", "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["list", "run", "accept", "dismiss", "propose"]}, "proposal_id": {"type": "string"}, "proposal_action": {"type": "string", "enum": ["create", "refine"]}, "target_skill_id": {"type": "string"}, "name": {"type": "string"}, "description": {"type": "string"}, "triggers": {"type": "string"}, "instructions": {"type": "string"}, "reason": {"type": "string"}}, "required": ["action"]}}},
         {"type": "function", "function": {"name": "list_coding_tickets", "description": "查看可用 Agent 列表、控制塔工单进度，或传入 ticket_id 读取指定工单的完整结论/深度调研报告正文。", "parameters": {"type": "object", "properties": {"status": {"type": "string"}, "ticket_id": {"type": "string", "description": "可选：指定工单号以查看完整结果或调研报告全文"}, "refresh_agents": {"type": "boolean"}}, "required": []}}},
         {"type": "function", "function": {"name": "respond_coding_ticket", "description": "审批工单、重跑/换 Agent 重试、或一键回滚快照（说重跑/再试必须真实调用）。", "parameters": {"type": "object", "properties": {"ticket_id": {"type": "string"}, "decision": {"type": "string", "enum": ["approve", "reject", "retry", "rollback"]}, "feedback": {"type": "string"}, "new_agent": {"type": "string"}}, "required": ["decision"]}}},
@@ -682,12 +684,34 @@ def execute_tool(name: str, args: dict[str, Any]) -> str:
             if not res.get("ok"):
                 return str(res.get("message") or "未找到该套路")
             sk = res["skill"]
-            return f"【个人套路：{sk['name']}（{sk['id']}）】\n简介：{sk['description']}\n\n{sk['body']}"
+            skills.record_skill_usage(str(sk.get("id") or ""), kind="skill", ok=True)
+            script_tip = (
+                f"\n（已挂载固化脚本 `{sk['script']}`，可直接调 run_skill_script(name='{sk['id']}') 执行）"
+                if sk.get("script_ready")
+                else ""
+            )
+            return f"【个人套路：{sk['name']}（{sk['id']}）】\n简介：{sk['description']}{script_tip}\n\n{sk['body']}"
+        if name == "run_skill_script":
+            raw_args = args.get("args")
+            arg_list = raw_args if isinstance(raw_args, list) else ([str(raw_args)] if raw_args else [])
+            return str(skills.run_skill_script(str(args.get("name") or ""), arg_list).get("message") or "执行完成")
         if name == "manage_personal_skill":
             act = str(args.get("action") or "list").strip().lower()
             if act == "list":
                 sks = skills.list_skills()
-                return "\n".join(f"- [{s['id']}] {s['name']}：{s['description']}" for s in sks) or "当前暂无个人套路。"
+                if not sks:
+                    return "当前暂无个人套路。"
+                lines = []
+                for s in sks:
+                    tags = []
+                    if s.get("script_ready"):
+                        tags.append("脚本")
+                    calls = int(((s.get("usage") or {}).get("calls")) or 0)
+                    if calls > 0:
+                        tags.append(f"已复用{calls}次")
+                    tstr = f" [{' · '.join(tags)}]" if tags else ""
+                    lines.append(f"- [{s['id']}] {s['name']}{tstr}：{s['description']}")
+                return "\n".join(lines)
             if act in ("create", "update"):
                 return str(skills.save_skill(
                     name=str(args.get("name") or ""),
@@ -695,6 +719,8 @@ def execute_tool(name: str, args: dict[str, Any]) -> str:
                     triggers=str(args.get("triggers") or ""),
                     instructions=str(args.get("instructions") or ""),
                     skill_id=str(args.get("skill_id") or ""),
+                    script_name=str(args.get("script_name") or ""),
+                    script_content=str(args.get("script_content") or ""),
                 ).get("message"))
             if act == "delete":
                 return str(skills.delete_skill(str(args.get("skill_id") or "")).get("message"))
@@ -954,12 +980,33 @@ def _llm_payload(cfg: dict[str, Any], messages: list[dict[str, Any]], *, stream:
     return api_base + "/chat/completions", key, payload
 
 
+def _extract_last_user_hint(messages: list[dict[str, Any]]) -> str:
+    for m in reversed(messages):
+        if isinstance(m, dict) and m.get("role") == "user":
+            return str(m.get("content") or "").strip()[:160]
+    return ""
+
+
+def _record_trace_tool(executed: list[str], fn_name: str, fn_args: dict[str, Any]) -> None:
+    if fn_name == "inspect_tool":
+        return
+    if fn_name == "invoke_extra_tool":
+        real = str((fn_args or {}).get("name") or "").strip()
+        if real and real not in ("inspect_tool", "invoke_extra_tool"):
+            executed.append(real)
+        return
+    if fn_name:
+        executed.append(fn_name)
+
+
 def run_chat_with_tools(messages: list[dict[str, Any]], *, max_rounds: int = 5) -> tuple[bool, str]:
     cfg = load_config()
     timeout = int((cfg.get("ai") or {}).get("timeout_sec") or 40)
     tools = build_active_tool_schemas(cfg=cfg) if max_rounds > 0 else []
     convo = list(messages)
     tainted_sources: list[str] = []
+    executed_tools: list[str] = []
+    user_hint = _extract_last_user_hint(messages)
     for r_idx in range(max_rounds + 1):
         if r_idx >= 2:
             _compact_older_tool_outputs(convo)
@@ -975,15 +1022,21 @@ def run_chat_with_tools(messages: list[dict[str, Any]], *, max_rounds: int = 5) 
             return False, f"调用大模型失败：{exc}"
         tcs = msg.get("tool_calls") or []
         if not tcs:
-            return True, str(msg.get("content") or "").strip()
+            reply_txt = str(msg.get("content") or "").strip()
+            if len(executed_tools) >= 2 and reply_txt:
+                evolution.record_tool_trace(executed_tools, user_hint, outcome_summary=reply_txt)
+            return True, reply_txt
         convo.append(msg)
         for tc in tcs:
             fn = tc.get("function") or {}
+            fn_name = str(fn.get("name") or "")
             try:
                 fn_args = json.loads(fn.get("arguments") or "{}")
             except Exception:
                 fn_args = {}
-            out = _execute_tool_with_guard(str(fn.get("name") or ""), fn_args, tainted_sources)
+            out = _execute_tool_with_guard(fn_name, fn_args, tainted_sources)
+            if "安全护栏拦截" not in str(out):
+                _record_trace_tool(executed_tools, fn_name, fn_args)
             convo.append({"role": "tool", "tool_call_id": tc.get("id", ""), "content": str(out)[:2400]})
     return True, "查阅信息较多，请再简短确认重点。"
 
@@ -995,6 +1048,8 @@ def stream_chat_with_tools(messages: list[dict[str, Any]], *, max_rounds: int = 
     tools = build_active_tool_schemas(cfg=cfg) if max_rounds > 0 else []
     convo = list(messages)
     tainted_sources: list[str] = []
+    executed_tools: list[str] = []
+    user_hint = _extract_last_user_hint(messages)
     for r_idx in range(max_rounds + 1):
         if r_idx >= 2:
             _compact_older_tool_outputs(convo)
@@ -1040,7 +1095,10 @@ def stream_chat_with_tools(messages: list[dict[str, Any]], *, max_rounds: int = 
             yield ("error", f"调用大模型失败：{exc}")
             return
         if not tc_acc:
-            yield ("done", "".join(content_parts).strip())
+            reply_txt = "".join(content_parts).strip()
+            if len(executed_tools) >= 2 and reply_txt:
+                evolution.record_tool_trace(executed_tools, user_hint, outcome_summary=reply_txt)
+            yield ("done", reply_txt)
             return
         ordered = [tc_acc[k] for k in sorted(tc_acc.keys())]
         convo.append({"role": "assistant", "content": "".join(content_parts) or "", "tool_calls": ordered})
@@ -1052,5 +1110,7 @@ def stream_chat_with_tools(messages: list[dict[str, Any]], *, max_rounds: int = 
                 fn_args = {}
             yield ("tool", _tool_display_label(fn_name, fn_args))
             out = _execute_tool_with_guard(fn_name, fn_args, tainted_sources)
+            if "安全护栏拦截" not in str(out):
+                _record_trace_tool(executed_tools, fn_name, fn_args)
             convo.append({"role": "tool", "tool_call_id": tc.get("id", ""), "content": str(out)[:2400]})
     yield ("done", "刚刚查阅的信息较多，请您再简短确认重点。")

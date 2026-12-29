@@ -7,14 +7,18 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import subprocess
+import sys
 import threading
 from typing import Any
 
-from open_jarvis.config import get_local_dir, load_config, resolve_path
+from open_jarvis.config import get_data_dir, get_local_dir, load_config, now_local, resolve_path
 
 _LOCK = threading.RLock()
+_ALLOWED_SCRIPT_EXTS = (".py", ".sh")
 
 _SEED_SKILLS: list[tuple[str, str]] = [
     (
@@ -59,6 +63,71 @@ def skills_dir() -> str:
     return d
 
 
+def scripts_dir() -> str:
+    d = os.path.join(skills_dir(), "scripts")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _stats_path() -> str:
+    return os.path.join(get_data_dir(), "skill_stats.json")
+
+
+def _load_stats() -> dict[str, dict[str, Any]]:
+    p = _stats_path()
+    if not os.path.isfile(p):
+        return {}
+    try:
+        with open(p, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def record_skill_usage(skill_id: str, *, kind: str = "skill", ok: bool = True) -> None:
+    """记录个人套路或固化脚本的复用次数与最近使用时间。"""
+    sid = (skill_id or "").strip()
+    if not sid:
+        return
+    now_s = now_local().strftime("%Y-%m-%d %H:%M")
+    with _LOCK:
+        stats = _load_stats()
+        cur = stats.get(sid) if isinstance(stats.get(sid), dict) else {}
+        cur["calls"] = int(cur.get("calls") or 0) + 1
+        if ok:
+            cur["successes"] = int(cur.get("successes") or 0) + 1
+        if kind == "script":
+            cur["script_calls"] = int(cur.get("script_calls") or 0) + 1
+        cur["last_used_at"] = now_s
+        stats[sid] = cur
+        p = _stats_path()
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(stats, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, p)
+
+
+def _resolve_safe_script(script_ref: str) -> tuple[bool, str, str]:
+    """校验脚本必须位于 local/skills/scripts/ 目录内且为 .py/.sh，防路径穿越。"""
+    ref = (script_ref or "").strip()
+    if not ref:
+        return False, "", "未指定脚本路径"
+    base_name = ref[8:] if ref.startswith("scripts/") else ref
+    if "/" in base_name or "\\" in base_name or ".." in base_name:
+        return False, "", f"非法脚本路径：{ref}（仅允许 local/skills/scripts/ 下的单文件名）"
+    if os.path.splitext(base_name)[1].lower() not in _ALLOWED_SCRIPT_EXTS:
+        return False, "", f"仅允许 .py 或 .sh 脚本：{base_name}"
+    root = os.path.realpath(scripts_dir())
+    full = os.path.realpath(os.path.join(root, base_name))
+    if not full.startswith(root + os.sep):
+        return False, "", "脚本路径越界，已安全拦截"
+    if not os.path.isfile(full):
+        return False, "", f"未找到固化脚本：{base_name}"
+    return True, full, f"scripts/{base_name}"
+
+
 def _slugify(raw: str) -> str:
     s = re.sub(r"[^a-zA-Z0-9\u4e00-\u9fff_-]+", "-", (raw or "").strip()).strip("-_").lower()
     return s[:48] or "custom-skill"
@@ -85,11 +154,13 @@ def _parse_skill_md(raw_text: str, *, fallback_id: str) -> dict[str, Any]:
         desc = first_ln[:100]
     triggers_raw = meta.get("triggers") or ""
     triggers = [t.strip() for t in re.split(r"[,，、;；]+", triggers_raw) if t.strip()]
+    script_ref = meta.get("script") or ""
     return {
         "name": name[:60],
         "description": desc[:180],
         "triggers": triggers[:10],
         "triggers_text": "、".join(triggers[:10]),
+        "script": script_ref[:120],
         "body": body,
         "raw": text,
     }
@@ -149,6 +220,7 @@ def list_skills() -> list[dict[str, Any]]:
     seen_ids: set[str] = set()
 
     # 1. 本地个人可编辑套路（local/skills/*.md）
+    stats = _load_stats()
     d = skills_dir()
     with _LOCK:
         fns = sorted(fn for fn in os.listdir(d) if fn.endswith(".md"))
@@ -162,12 +234,23 @@ def list_skills() -> list[dict[str, Any]]:
                 continue
             parsed = _parse_skill_md(raw, fallback_id=sid)
             seen_ids.add(sid)
+            sref = parsed.get("script") or ""
+            s_ok, _s_path, s_norm = _resolve_safe_script(sref) if sref else (False, "", "")
+            st = stats.get(sid) if isinstance(stats.get(sid), dict) else {}
             out.append({
                 "id": sid,
                 "name": parsed["name"],
                 "description": parsed["description"],
                 "triggers": parsed["triggers"],
                 "triggers_text": parsed["triggers_text"],
+                "script": s_norm if s_ok else sref,
+                "script_ready": s_ok,
+                "usage": {
+                    "calls": int(st.get("calls") or 0),
+                    "successes": int(st.get("successes") or 0),
+                    "script_calls": int(st.get("script_calls") or 0),
+                    "last_used_at": str(st.get("last_used_at") or ""),
+                },
                 "body": parsed["body"],
                 "raw": parsed["raw"],
                 "editable": True,
@@ -190,6 +273,9 @@ def list_skills() -> list[dict[str, Any]]:
             "description": parsed["description"],
             "triggers": parsed["triggers"],
             "triggers_text": parsed["triggers_text"],
+            "script": "",
+            "script_ready": False,
+            "usage": {"calls": 0, "successes": 0, "script_calls": 0, "last_used_at": ""},
             "body": parsed["body"][:4000],
             "raw": parsed["raw"][:4500],
             "editable": False,
@@ -220,6 +306,8 @@ def save_skill(
     description: str = "",
     triggers: str = "",
     skill_id: str = "",
+    script_name: str = "",
+    script_content: str = "",
 ) -> dict[str, Any]:
     clean_name = (name or "").strip()[:60]
     clean_body = (instructions or "").strip()
@@ -230,21 +318,100 @@ def save_skill(
         return {"ok": False, "message": "外部挂载技能为只读，不能覆盖。"}
     clean_desc = (description or "").strip()[:180] or clean_body.splitlines()[0].strip("- #*")[:80]
     clean_trig = (triggers or "").strip()[:200]
-    md = (
-        "---\n"
-        f"name: {clean_name}\n"
-        f"description: {clean_desc}\n"
-        f"triggers: {clean_trig}\n"
-        "---\n\n"
-        f"{clean_body}\n"
-    )
+
+    script_ref = ""
+    raw_sname = (script_name or "").strip()
+    raw_sbody = script_content or ""
+    if raw_sname:
+        base_sn = raw_sname[8:] if raw_sname.startswith("scripts/") else raw_sname
+        ext = os.path.splitext(base_sn)[1].lower()
+        if "/" in base_sn or "\\" in base_sn or ".." in base_sn or ext not in _ALLOWED_SCRIPT_EXTS:
+            return {"ok": False, "message": f"脚本名无效：{raw_sname}（仅支持 local/skills/scripts/ 下的 .py 或 .sh 单文件名）"}
+        if raw_sbody.strip():
+            from open_jarvis.brain import memory as _mem
+            if _mem.detect_secret_reason(raw_sbody):
+                return {"ok": False, "message": "检测到脚本内容含敏感凭据，已安全拦截未写入。"}
+            sp = os.path.join(scripts_dir(), base_sn)
+            with _LOCK:
+                stmp = sp + ".tmp"
+                with open(stmp, "w", encoding="utf-8") as sf:
+                    sf.write(raw_sbody.rstrip() + "\n")
+                os.chmod(stmp, 0o755)
+                os.replace(stmp, sp)
+        script_ref = f"scripts/{base_sn}"
+
+    fm_lines = [
+        f"name: {clean_name}",
+        f"description: {clean_desc}",
+        f"triggers: {clean_trig}",
+    ]
+    if script_ref:
+        fm_lines.append(f"script: {script_ref}")
+    md = "---\n" + "\n".join(fm_lines) + "\n---\n\n" + clean_body + "\n"
     fp = os.path.join(skills_dir(), f"{sid}.md")
     with _LOCK:
         tmp = fp + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(md)
         os.replace(tmp, fp)
-    return {"ok": True, "id": sid, "message": f"已保存个人套路「{clean_name}」（ID: {sid}），以后说到相关场景会自动按此流程执行。"}
+    extra = f"，并挂载固化脚本 `{script_ref}`" if script_ref else ""
+    return {"ok": True, "id": sid, "script": script_ref, "message": f"已保存个人套路「{clean_name}」（ID: {sid}）{extra}，以后说到相关场景会自动按此流程执行。"}
+
+
+def run_skill_script(
+    name_or_id: str,
+    args: list[str] | None = None,
+    *,
+    timeout: int = 60,
+) -> dict[str, Any]:
+    """安全执行某个个人套路挂载的白名单参数化脚本（shell=False，零推理 Token）。"""
+    res = load_skill(name_or_id)
+    if not res.get("ok"):
+        return res
+    sk = res["skill"]
+    sid = str(sk.get("id") or "")
+    sref = str(sk.get("script") or "").strip()
+    if not sref:
+        return {"ok": False, "message": f"套路「{sk.get('name')}」尚未挂载可执行脚本。"}
+    ok_s, full_path, norm_ref = _resolve_safe_script(sref)
+    if not ok_s:
+        return {"ok": False, "message": full_path or norm_ref}
+
+    clean_args = [str(x) for x in (args or [])][:12]
+    ext = os.path.splitext(full_path)[1].lower()
+    cmd = ([sys.executable, full_path] if ext == ".py" else ["/bin/bash", full_path]) + clean_args
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=scripts_dir(),
+            capture_output=True,
+            text=True,
+            timeout=max(5, min(int(timeout or 60), 180)),
+            shell=False,
+        )
+        ok_run = proc.returncode == 0
+        record_skill_usage(sid, kind="script", ok=ok_run)
+        out = (proc.stdout or "").strip()
+        err = (proc.stderr or "").strip()
+        merged = out if out else err
+        if out and err and not ok_run:
+            merged = f"{out}\n[stderr]\n{err}"
+        if len(merged) > 3000:
+            merged = merged[:3000] + "…（输出已截断）"
+        return {
+            "ok": ok_run,
+            "skill_id": sid,
+            "script": norm_ref,
+            "returncode": proc.returncode,
+            "output": merged or ("执行完成（无输出）" if ok_run else f"脚本退出码 {proc.returncode}"),
+            "message": merged or ("执行完成（无输出）" if ok_run else f"脚本执行失败（rc={proc.returncode}）"),
+        }
+    except subprocess.TimeoutExpired:
+        record_skill_usage(sid, kind="script", ok=False)
+        return {"ok": False, "skill_id": sid, "script": norm_ref, "message": f"脚本执行超时（>{timeout}s）。"}
+    except Exception as exc:
+        record_skill_usage(sid, kind="script", ok=False)
+        return {"ok": False, "skill_id": sid, "script": norm_ref, "message": f"脚本执行异常：{exc}"}
 
 
 def delete_skill(skill_id: str) -> dict[str, Any]:
@@ -264,8 +431,15 @@ def build_skills_prompt_index(*, max_items: int = 16) -> str:
     skills = list_skills()[:max_items]
     if not skills:
         return ""
-    lines = ["【已掌握个人套路（Personal Skills · 命中场景请先调 load_personal_skill 加载完整步骤）】"]
+    lines = ["【已掌握个人套路（Personal Skills · 命中场景先调 load_personal_skill；标有 [脚本] 的可直接调 run_skill_script）】"]
     for sk in skills:
+        tags = []
+        if sk.get("script_ready"):
+            tags.append("脚本")
+        calls = int(((sk.get("usage") or {}).get("calls")) or 0)
+        if calls > 0:
+            tags.append(f"已复用{calls}次")
+        tag_str = f" [{' · '.join(tags)}]" if tags else ""
         trig = f"（触发：{sk['triggers_text']}）" if sk.get("triggers_text") else ""
-        lines.append(f"- `{sk['id']}` {sk['name']}：{sk['description']}{trig}")
+        lines.append(f"- `{sk['id']}` {sk['name']}{tag_str}：{sk['description']}{trig}")
     return "\n".join(lines)

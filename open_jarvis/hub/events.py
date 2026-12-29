@@ -290,13 +290,27 @@ def start_cron_scheduler() -> bool:
                             from open_jarvis.brain import evolution as _evo, memory as _mem
                             try:
                                 _mem.distill_recent_dialogs(mode="nightly")
-                            except Exception:
-                                pass
+                            except Exception as exc:
+                                _evo.log_evolution_event(f"夜间记忆复盘异常：{exc}")
                             try:
                                 _evo.run_evolution_cycle(force=False)
-                            except Exception:
-                                pass
+                            except Exception as exc:
+                                _evo.log_evolution_event(f"夜间自进化复盘异常：{exc}")
                         threading.Thread(target=_nightly_distill_and_evolve, daemon=True, name="oj-nightly-evolve").start()
+                    else:
+                        # 错过 23:00（如电脑休眠）时，次日启动/轮询自动补跑一次（每天最多一次，无新内容 0 Token 跳过）
+                        today_key = now.strftime("%Y-%m-%d")
+                        if last_fired.get("__evo_catchup__") != today_key:
+                            from open_jarvis.brain import evolution as _evo
+                            if _evo.should_run_evolution_catchup(now_dt=now):
+                                last_fired["__evo_catchup__"] = today_key
+                                def _catchup_evolve() -> None:
+                                    try:
+                                        _evo.log_evolution_event("检测到错过夜间复盘窗口，触发自动补跑")
+                                        _evo.run_evolution_cycle(force=False)
+                                    except Exception as exc:
+                                        _evo.log_evolution_event(f"补跑自进化异常：{exc}")
+                                threading.Thread(target=_catchup_evolve, daemon=True, name="oj-evolve-catchup").start()
             except Exception:
                 pass
             time.sleep(30)

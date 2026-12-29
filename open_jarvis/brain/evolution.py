@@ -37,6 +37,109 @@ def _state_path() -> str:
     return os.path.join(get_data_dir(), "evolution_state.json")
 
 
+def _tool_traces_path() -> str:
+    return os.path.join(get_data_dir(), "tool_traces.jsonl")
+
+
+def _evolution_log_path() -> str:
+    d = os.path.join(get_data_dir(), "logs")
+    os.makedirs(d, exist_ok=True)
+    return os.path.join(d, "evolution.log")
+
+
+def log_evolution_event(msg: str) -> None:
+    """记录自进化调度与异常日志，避免静默失败。"""
+    try:
+        clean = re.sub(r"[\r\n]+", " ", str(msg or ""))[:500]
+        line = f"{_now_str()} {clean}\n"
+        with _LOCK:
+            with open(_evolution_log_path(), "a", encoding="utf-8") as f:
+                f.write(line)
+    except Exception:
+        pass
+
+
+def record_tool_trace(
+    tools_used: list[str],
+    user_hint: str,
+    *,
+    outcome_summary: str = "",
+) -> dict[str, Any]:
+    """记录成功完成的多步工具调用链（自动脱敏、滚动保留 80 条），供自进化提炼可复用工作流。"""
+    cleaned_tools = [re.sub(r"[^a-zA-Z0-9_.:-]", "", str(t or "")) for t in (tools_used or []) if str(t or "").strip()]
+    if len(cleaned_tools) < 2:
+        return {"ok": False, "skipped": True}
+    entry = {
+        "ts": _now_str(),
+        "tools": cleaned_tools[:12],
+        "user_hint": memory.redact_secrets(str(user_hint or "")).replace("\n", " ").strip()[:160],
+        "outcome": memory.redact_secrets(str(outcome_summary or "")).replace("\n", " ").strip()[:140],
+    }
+    p = _tool_traces_path()
+    with _LOCK:
+        lines: list[str] = []
+        if os.path.isfile(p):
+            try:
+                with open(p, encoding="utf-8") as f:
+                    lines = [ln for ln in f.read().splitlines() if ln.strip()]
+            except Exception:
+                lines = []
+        lines.append(json.dumps(entry, ensure_ascii=False))
+        lines = lines[-80:]
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        os.replace(tmp, p)
+    return {"ok": True, "entry": entry}
+
+
+def load_recent_tool_traces(*, limit: int = 20) -> list[dict[str, Any]]:
+    p = _tool_traces_path()
+    if not os.path.isfile(p):
+        return []
+    out: list[dict[str, Any]] = []
+    try:
+        with open(p, encoding="utf-8") as f:
+            for ln in f.read().splitlines():
+                ln = ln.strip()
+                if not ln:
+                    continue
+                try:
+                    item = json.loads(ln)
+                    if isinstance(item, dict) and item.get("tools"):
+                        out.append(item)
+                except Exception:
+                    continue
+    except Exception:
+        return []
+    return out[-max(1, limit):]
+
+
+def should_run_evolution_catchup(*, now_dt: Any | None = None) -> bool:
+    """判断今天是否错过了夜间 23:00 复盘（如电脑休眠导致停跑），需开机补跑一次。"""
+    dt = now_dt or now_local()
+    today_str = dt.strftime("%Y-%m-%d")
+    state = _read_json(_state_path(), {})
+    if not isinstance(state, dict):
+        return True
+    last_attempt = str(state.get("last_attempt_date") or "").strip()
+    last_run_at = str(state.get("last_run_at") or "").strip()
+    last_run_date = last_run_at[:10] if len(last_run_at) >= 10 else ""
+    if last_attempt == today_str or last_run_date == today_str:
+        return False
+    # 距上次成功不足 18 小时时不急着补跑（避免刚在昨夜 23:00 跑完、次日早上又重复跑）
+    if last_run_at:
+        try:
+            from datetime import datetime
+            prev_dt = datetime.strptime(last_run_at[:16], "%Y-%m-%d %H:%M")
+            if (dt.replace(tzinfo=None) - prev_dt).total_seconds() < 18 * 3600:
+                return False
+        except Exception:
+            pass
+    return True
+
+
 def _atomic_write_json(path: str, data: Any) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
@@ -281,7 +384,7 @@ def _call_evolution_llm(system_prompt: str, user_prompt: str, *, timeout: int = 
 
 
 def learn_from_ticket(ticket: dict[str, Any]) -> dict[str, Any]:
-    """工单自学习：当代码工单经历过失败/换棒重试并最终成功时，自动提炼项目避坑经验。"""
+    """工单自学习：既提炼“遇阻重试修好”的避坑经验，也提炼“一次顺利改动通过门禁”的高效复用做法。"""
     if not isinstance(ticket, dict) or ticket.get("status") != "done":
         return {"ok": False, "skipped": True}
     if ticket.get("mode") in ("research", "write"):
@@ -292,7 +395,9 @@ def learn_from_ticket(ticket: dict[str, Any]) -> dict[str, Any]:
 
     rounds = list(ticket.get("rounds") or [])
     had_bump = len(rounds) >= 2 or any(int(r.get("rc", 0) or 0) != 0 for r in rounds)
-    if not had_bump:
+    changed_files = list(ticket.get("changed_files") or [])
+    clean_edit_success = (not had_bump) and ticket.get("mode") in ("edit", "plan_then_edit") and len(changed_files) > 0
+    if not had_bump and not clean_edit_success:
         return {"ok": False, "skipped": True, "reason": "single_clean_pass"}
 
     tid = str(ticket.get("id") or "")
@@ -300,18 +405,29 @@ def learn_from_ticket(ticket: dict[str, Any]) -> dict[str, Any]:
         f"- 第{i+1}轮 ({r.get('agent', '')}/{r.get('phase', '')}, rc={r.get('rc', 0)}): {str(r.get('summary') or '')[:220]}"
         for i, r in enumerate(rounds[-4:])
     ]
-    ctx = f"项目：{proj}\n任务：{str(ticket.get('task') or '')[:300]}\n各轮经过：\n" + "\n".join(round_lines)
+    if had_bump:
+        ctx = f"项目：{proj}\n任务：{str(ticket.get('task') or '')[:300]}\n各轮经过：\n" + "\n".join(round_lines)
+        sys_msg = (
+            "你是工程复盘提炼器。根据这次“先遇阻/重试、最终修好”的工单经过，用 1 句话（不超过 80 字）提炼一条给后续施工 Agent 的具体避坑经验；"
+            "严禁包含任何密码、Token 或空话。如无明确可复用经验，只回复 SKIP。"
+        )
+    else:
+        cf_txt = ", ".join(str(x) for x in changed_files[:8])
+        ctx = (
+            f"项目：{proj}\n任务：{str(ticket.get('task') or '')[:300]}\n"
+            f"一次通过改动文件：{cf_txt}\n总结：{str(ticket.get('result_summary') or '')[:260]}"
+        )
+        sys_msg = (
+            "你是工程复盘提炼器。根据这次“一次改完并通过校验门禁”的成功工单，用 1 句话（不超过 80 字）提炼可复用的项目经验"
+            "（如关键入口文件、验证方式或固定改法）；严禁空话、复述需求或含敏感凭据。若无跨任务复用价值，只回复 SKIP。"
+        )
 
     lesson_txt = ""
-    ok_llm, out = _call_evolution_llm(
-        "你是工程复盘提炼器。根据这次“先遇阻/重试、最终修好”的工单经过，用 1 句话（不超过 80 字）提炼一条给后续施工 Agent 的具体避坑经验；严禁包含任何密码、Token 或空话。如无明确可复用经验，只回复 SKIP。",
-        ctx,
-        timeout=20,
-    )
+    ok_llm, out = _call_evolution_llm(sys_msg, ctx, timeout=20)
     if ok_llm and out and "SKIP" not in out.upper():
         lesson_txt = re.sub(r"\s+", " ", out).strip().strip("-• ")[:180]
-    elif not ok_llm:
-        # 零延迟规则兜底
+    elif (not ok_llm) and had_bump:
+        # 仅遇阻重试场景保留零延迟规则兜底，避免给单次成功工单塞低价值废话
         final_sum = str(ticket.get("result_summary") or "").splitlines()[0].strip()[:120]
         if final_sum:
             lesson_txt = f"多轮重试修通要点（{ticket.get('agent', '')}）：{final_sum}"
@@ -355,6 +471,14 @@ def _collect_recent_evidence(*, days: int = 3) -> tuple[str, str]:
     except Exception:
         pass
 
+    traces = load_recent_tool_traces(limit=15)
+    if traces:
+        tr_lines = [
+            f"- [{t.get('ts', '')}] {' → '.join(t.get('tools') or [])} | 任务：{str(t.get('user_hint') or '')[:80]}"
+            for t in traces
+        ]
+        parts.append("### 近期成功多步工具链轨迹\n" + "\n".join(tr_lines))
+
     merged = "\n\n".join(parts).strip()
     fp = hashlib.sha256(merged.encode("utf-8", errors="ignore")).hexdigest()[:24] if merged else ""
     return merged[:7000], fp
@@ -396,12 +520,20 @@ def get_evolution_overview() -> dict[str, Any]:
 
 def run_evolution_cycle(*, force: bool = False) -> dict[str, Any]:
     """执行一次自进化复盘：无新对话/工单时 0 Token 直接跳过；发现高价值可复用套路则生成待采纳建议。"""
+    today_str = now_local().strftime("%Y-%m-%d")
+    prev_state = _read_json(_state_path(), {})
+    if not isinstance(prev_state, dict):
+        prev_state = {}
+
     evidence, fp = _collect_recent_evidence(days=3)
     if not evidence:
+        prev_state["last_attempt_date"] = today_str
+        _atomic_write_json(_state_path(), prev_state)
         return {"ok": True, "skipped": True, "created": 0, "message": "近期暂无新对话或工单可复盘。"}
 
-    prev_state = _read_json(_state_path(), {})
-    if not force and isinstance(prev_state, dict) and prev_state.get("last_fingerprint") == fp:
+    if not force and prev_state.get("last_fingerprint") == fp:
+        prev_state["last_attempt_date"] = today_str
+        _atomic_write_json(_state_path(), prev_state)
         return {"ok": True, "skipped": True, "created": 0, "message": "距上次进化复盘暂无新变化（0 Token 跳过）。"}
 
     cur_skills = skills.list_skills()
@@ -438,11 +570,21 @@ def run_evolution_cycle(*, force: bool = False) -> dict[str, Any]:
 
     ok_llm, raw = _call_evolution_llm(sys_prompt, user_prompt, timeout=45)
     if not ok_llm:
-        return {"ok": False, "created": 0, "message": f"自进化复盘调用模型失败：{raw}"}
+        err_msg = f"自进化复盘调用模型失败：{raw}"
+        prev_state["last_attempt_date"] = today_str
+        prev_state["last_error"] = err_msg[:240]
+        _atomic_write_json(_state_path(), prev_state)
+        log_evolution_event(err_msg)
+        return {"ok": False, "created": 0, "message": err_msg}
 
     parsed = _extract_json_obj(raw)
     if not parsed:
-        return {"ok": False, "created": 0, "message": "模型返回未解析出有效进化建议 JSON"}
+        err_msg = "模型返回未解析出有效进化建议 JSON"
+        prev_state["last_attempt_date"] = today_str
+        prev_state["last_error"] = err_msg
+        _atomic_write_json(_state_path(), prev_state)
+        log_evolution_event(err_msg)
+        return {"ok": False, "created": 0, "message": err_msg}
 
     new_proposals: list[dict[str, Any]] = []
     for p in (parsed.get("proposals") or [])[:2]:
@@ -471,11 +613,14 @@ def run_evolution_cycle(*, force: bool = False) -> dict[str, Any]:
 
     state_data = {
         "last_run_at": _now_str(),
+        "last_attempt_date": today_str,
         "last_fingerprint": fp,
         "last_created_proposals": len(new_proposals),
         "last_created_lessons": new_lessons,
+        "last_error": "",
     }
     _atomic_write_json(_state_path(), state_data)
+    log_evolution_event(f"复盘完成：proposals={len(new_proposals)}, lessons={new_lessons}")
 
     if new_proposals:
         try:
