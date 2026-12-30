@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import array
+from concurrent.futures import ThreadPoolExecutor
+import io
 import json
 import os
 import platform
@@ -15,6 +18,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import wave
 
 from open_jarvis.config import get_api_key, get_data_dir, load_config, resolve_path
 
@@ -107,17 +111,115 @@ def is_stt_configured(cfg: dict | None = None) -> bool:
     return False
 
 
-def _transcribe_via_openai_api(wav_bytes: bytes, cfg: dict, *, filename: str = "voice.wav", content_type: str = "audio/wav") -> tuple[bool, str]:
-    """调用 OpenAI 兼容 /audio/transcriptions 接口（支持智谱 glm-asr-2512 / OpenAI Whisper / Groq）。"""
-    vcfg = cfg.get("voice") or {}
-    ai = cfg.get("ai") or {}
-    api_base = str(vcfg.get("stt_api_base") or ai.get("api_base") or "").strip().rstrip("/")
-    model = str(vcfg.get("stt_model") or "glm-asr-2512").strip()
-    key = get_api_key(cfg, kind="stt")
-    if not api_base or not key:
-        return False, "未配置云端语音识别 API Key 或端点。"
+def _wav_duration_sec(wav_bytes: bytes) -> float:
+    """读取标准 WAV 字节流时长（秒）；非 WAV 或解析失败返回 0.0。"""
+    try:
+        with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+            rate = wf.getframerate() or 0
+            if rate <= 0:
+                return 0.0
+            return wf.getnframes() / float(rate)
+    except Exception:
+        return 0.0
 
-    url = api_base if api_base.endswith("/audio/transcriptions") else (api_base + "/audio/transcriptions")
+
+def _pack_wav_frames(pcm_bytes: bytes, *, nchannels: int, sampwidth: int, framerate: int) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(nchannels)
+        wf.setsampwidth(sampwidth)
+        wf.setframerate(framerate)
+        wf.writeframes(pcm_bytes)
+    return buf.getvalue()
+
+
+def _split_wav_for_asr(
+    wav_bytes: bytes,
+    *,
+    max_chunk_sec: float = 26.0,
+    target_chunk_sec: float = 24.0,
+    search_window_sec: float = 3.0,
+) -> list[bytes]:
+    """将超过 26 秒的 PCM WAV 沿静音谷底自动切分为 <=26 秒的合法片段（规避 GLM-ASR-2512 30 秒硬上限）。"""
+    try:
+        with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+            nchannels = wf.getnchannels()
+            sampwidth = wf.getsampwidth()
+            framerate = wf.getframerate()
+            nframes = wf.getnframes()
+            if framerate <= 0 or nframes <= 0:
+                return [wav_bytes]
+            duration = nframes / float(framerate)
+            if duration <= max_chunk_sec:
+                return [wav_bytes]
+            raw_pcm = wf.readframes(nframes)
+    except Exception:
+        return [wav_bytes]
+
+    frame_bytes = nchannels * sampwidth
+    max_frames = max(1, int(max_chunk_sec * framerate))
+    target_frames = max(1, min(max_frames, int(target_chunk_sec * framerate)))
+    win_frames = int(search_window_sec * framerate)
+    min_chunk_frames = max(1, int(10.0 * framerate))
+    # 100ms 能量检测步长（仅对标准单声道 16-bit PCM 启用静音谷底寻点，其他格式按固定时长切分）
+    can_scan_energy = (nchannels == 1 and sampwidth == 2)
+    step_frames = max(1, int(0.1 * framerate))
+    pcm_samples = array.array("h")
+    if can_scan_energy:
+        pcm_samples.frombytes(raw_pcm[: nframes * 2])
+
+    chunks: list[bytes] = []
+    start = 0
+    while start < nframes:
+        remaining = nframes - start
+        if remaining <= max_frames:
+            end = nframes
+        else:
+            ideal_end = start + target_frames
+            lo = max(start + min_chunk_frames, ideal_end - win_frames)
+            hi = min(nframes, start + max_frames)
+            if nframes - hi < int(3.0 * framerate) and (nframes - start) <= max_frames:
+                end = nframes
+            elif can_scan_energy and hi > lo + step_frames:
+                best_pos = ideal_end
+                best_energy = float("inf")
+                pos = lo
+                while pos + step_frames <= hi:
+                    # 降采样每 4 个采样点算平均绝对振幅，100ms 仅需 ~400 次整数运算，毫秒级完成
+                    seg = pcm_samples[pos : pos + step_frames : 4]
+                    energy = sum(abs(v) for v in seg) / float(len(seg) or 1)
+                    if energy < best_energy:
+                        best_energy = energy
+                        best_pos = pos + (step_frames // 2)
+                    pos += step_frames
+                end = min(hi, max(lo, best_pos))
+            else:
+                end = ideal_end
+
+        seg_pcm = raw_pcm[start * frame_bytes : end * frame_bytes]
+        if seg_pcm:
+            chunks.append(
+                _pack_wav_frames(
+                    seg_pcm,
+                    nchannels=nchannels,
+                    sampwidth=sampwidth,
+                    framerate=framerate,
+                )
+            )
+        start = end
+    return chunks or [wav_bytes]
+
+
+def _transcribe_single_via_openai_api(
+    wav_bytes: bytes,
+    *,
+    url: str,
+    model: str,
+    key: str,
+    filename: str = "voice.wav",
+    content_type: str = "audio/wav",
+) -> tuple[bool, str]:
+    """执行单段音频的 OpenAI 兼容 /audio/transcriptions 请求。"""
     boundary = f"----ojstt{uuid.uuid4().hex}"
     body = b"".join([
         f"--{boundary}\r\n".encode(),
@@ -149,6 +251,54 @@ def _transcribe_via_openai_api(wav_bytes: bytes, cfg: dict, *, filename: str = "
         return False, f"云端语音识别被拒（HTTP {exc.code}）：{raw_err}"
     except Exception as exc:
         return False, f"云端语音识别异常：{exc}"
+
+
+def _transcribe_via_openai_api(wav_bytes: bytes, cfg: dict, *, filename: str = "voice.wav", content_type: str = "audio/wav") -> tuple[bool, str]:
+    """调用 OpenAI 兼容 /audio/transcriptions 接口（支持智谱 glm-asr-2512 / OpenAI Whisper / Groq）。
+
+    当音频时长超过 26 秒时，自动沿静音谷底切片并发分段转写再按序拼接，彻底规避 GLM-ASR-2512 30 秒单段硬上限。
+    """
+    vcfg = cfg.get("voice") or {}
+    ai = cfg.get("ai") or {}
+    api_base = str(vcfg.get("stt_api_base") or ai.get("api_base") or "").strip().rstrip("/")
+    model = str(vcfg.get("stt_model") or "glm-asr-2512").strip()
+    key = get_api_key(cfg, kind="stt")
+    if not api_base or not key:
+        return False, "未配置云端语音识别 API Key 或端点。"
+
+    url = api_base if api_base.endswith("/audio/transcriptions") else (api_base + "/audio/transcriptions")
+    max_chunk_sec = float(vcfg.get("stt_max_chunk_sec") or 26.0)
+    chunks = _split_wav_for_asr(wav_bytes, max_chunk_sec=max(10.0, min(28.0, max_chunk_sec)))
+    if len(chunks) == 1:
+        return _transcribe_single_via_openai_api(
+            chunks[0], url=url, model=model, key=key, filename=filename, content_type=content_type
+        )
+
+    # 多段长语音并发转写（上限 3 并发避免触发限流），严格按原始片段顺序拼接
+    results: list[tuple[bool, str]] = [(False, "")] * len(chunks)
+
+    def _run_one(idx: int, seg: bytes) -> tuple[int, bool, str]:
+        ok_seg, txt_seg = _transcribe_single_via_openai_api(
+            seg,
+            url=url,
+            model=model,
+            key=key,
+            filename=f"voice_part_{idx + 1}.wav",
+            content_type="audio/wav",
+        )
+        return idx, ok_seg, txt_seg
+
+    with ThreadPoolExecutor(max_workers=min(3, len(chunks))) as pool:
+        futs = [pool.submit(_run_one, i, seg) for i, seg in enumerate(chunks)]
+        for fut in futs:
+            idx, ok_seg, txt_seg = fut.result()
+            results[idx] = (ok_seg, txt_seg)
+
+    texts = [txt for ok_seg, txt in results if ok_seg and txt.strip()]
+    if texts:
+        return True, " ".join(texts).strip()
+    first_err = next((err for ok_seg, err in results if not ok_seg and err), "长语音分段转写失败。")
+    return False, first_err
 
 
 def _transcribe_via_shengwen(wav_bytes: bytes, port: int) -> tuple[bool, str]:
@@ -223,8 +373,10 @@ def _transcribe_via_mac_bridge(wav_bytes: bytes, cfg: dict) -> tuple[bool, str]:
         method="POST",
     )
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    audio_dur = _wav_duration_sec(wav_bytes)
+    bridge_timeout = max(60, min(240, int(audio_dur * 1.5 + 45)))
     try:
-        with opener.open(req, timeout=60) as resp:
+        with opener.open(req, timeout=bridge_timeout) as resp:
             data = json.loads(resp.read().decode("utf-8", errors="replace"))
         if data.get("ok") and str(data.get("transcript") or "").strip():
             return True, str(data["transcript"]).strip()
