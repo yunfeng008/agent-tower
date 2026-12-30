@@ -179,11 +179,52 @@ def _is_within_hours(ts_str: str, hours: float) -> bool:
     return (now - parsed).total_seconds() <= hours * 3600.0
 
 
-def read_group_messages(chat_name: str, sender: str = "", limit: int = 80, hours: float = 0.0) -> str:
+def read_group_messages(
+    chat_name: str,
+    sender: str = "",
+    limit: int = 80,
+    hours: float = 0.0,
+    since: str = "",
+    until: str = "",
+) -> str:
+    """读取白名单微信群聊天记录：优先查 wx_bot 永久 SQLite 归档，旧版自动回退 /memory。"""
     ok_name, resolved, err = resolve_chat_name(chat_name)
     if not ok_name:
         return err
-    q = urlencode({"chat": resolved, "limit": str(limit), "sender": sender})
+
+    lim = max(1, min(500, int(limit or 80)))
+    eff_since = (since or "").strip()
+    if not eff_since and hours > 0:
+        eff_since = f"{max(1, int(round(hours)))}h"
+
+    # 1. 优先走永久归档接口 /archive/history（不受 200 条滑窗限制，含后台窗口 OCR 补录）
+    arch_params: dict[str, str] = {"chat": resolved, "limit": str(lim)}
+    if sender.strip():
+        arch_params["sender"] = sender.strip()
+    if eff_since:
+        arch_params["since"] = eff_since
+    if (until or "").strip():
+        arch_params["until"] = until.strip()
+
+    ok_arch, arch_data = _req_json("GET", f"/archive/history?{urlencode(arch_params)}")
+    if ok_arch and isinstance(arch_data, dict) and arch_data.get("ok"):
+        items = arch_data.get("items") or []
+        if not items:
+            if eff_since:
+                return f"「{resolved}」群在 {eff_since} 至今暂无归档消息。"
+            return f"「{resolved}」群暂无归档聊天记录。"
+        lines = []
+        for e in items[-lim:]:
+            ts_val = str(e.get("timestamp") or "")
+            content = str(e.get("content") or "").strip()
+            if content:
+                tag = "[主人]" if e.get("is_self") and not e.get("is_bot") else ("[助手]" if e.get("is_bot") else "")
+                lines.append(f"[{ts_val}] {e.get('sender', '未知')}{tag}: {content}")
+        if lines:
+            return "\n".join(lines)
+
+    # 2. 兼容旧版 wx_bot：回退 /memory 内存滑窗
+    q = urlencode({"chat": resolved, "limit": str(lim), "sender": sender})
     ok, data = _req_json("GET", f"/memory?{q}")
     if not ok or not isinstance(data, dict):
         return str(data)
@@ -191,7 +232,7 @@ def read_group_messages(chat_name: str, sender: str = "", limit: int = 80, hours
     if not items:
         return f"「{resolved}」群暂无旁听聊天记录。"
     lines = []
-    for e in items[-limit:]:
+    for e in items[-lim:]:
         ts_val = str(e.get("timestamp") or "")
         if hours > 0 and not _is_within_hours(ts_val, hours):
             continue
@@ -201,6 +242,104 @@ def read_group_messages(chat_name: str, sender: str = "", limit: int = 80, hours
     if not lines:
         return f"「{resolved}」群近 {int(hours)} 小时内暂无新消息。" if hours > 0 else f"「{resolved}」群暂无记录。"
     return "\n".join(lines)
+
+
+def list_archived_chats() -> str:
+    """列出 wx_bot 永久归档库中所有群聊及消息数统计。"""
+    ok, data = _req_json("GET", "/archive/chats")
+    if not ok or not isinstance(data, dict):
+        return str(data)
+    chats = data.get("chats") or []
+    if not chats:
+        return "微信永久归档库中暂无群聊记录。"
+    lines = [
+        f"- {c.get('chat_name', '')}：共 {c.get('count', 0)} 条（{c.get('first_timestamp', '')} ~ {c.get('last_timestamp', '')}）"
+        for c in chats
+    ]
+    return "已归档微信群清单：\n" + "\n".join(lines)
+
+
+def search_group_messages(
+    query: str = "",
+    chat_name: str = "",
+    sender: str = "",
+    since: str = "",
+    until: str = "",
+    limit: int = 40,
+) -> str:
+    """全文检索 wx_bot 永久聊天归档（支持按群名、关键词、发言人、时间范围）。"""
+    resolved_chat = ""
+    if (chat_name or "").strip():
+        ok_name, resolved_chat, err = resolve_chat_name(chat_name)
+        if not ok_name:
+            return err
+
+    params: dict[str, str] = {"limit": str(max(1, min(200, int(limit or 40))))}
+    if (query or "").strip():
+        params["q"] = query.strip()
+    if resolved_chat:
+        params["chat"] = resolved_chat
+    if (sender or "").strip():
+        params["sender"] = sender.strip()
+    if (since or "").strip():
+        params["since"] = since.strip()
+    if (until or "").strip():
+        params["until"] = until.strip()
+
+    ok, data = _req_json("GET", f"/archive/search?{urlencode(params)}", timeout_override=10.0)
+    if not ok or not isinstance(data, dict):
+        return str(data)
+    items = data.get("items") or []
+    if not items:
+        scope = f"「{resolved_chat}」群" if resolved_chat else "全部归档微信群"
+        kw = f"包含「{query.strip()}」的" if (query or "").strip() else ""
+        return f"在{scope}中未检索到{kw}历史记录。"
+
+    # 按时间正序展示，便于模型直接理解上下文因果
+    lines = []
+    for e in reversed(items):
+        tag = "[主人]" if e.get("is_self") and not e.get("is_bot") else ("[助手]" if e.get("is_bot") else "")
+        lines.append(f"[{e.get('timestamp', '')}] ({e.get('chat_name', '')}) {e.get('sender', '未知')}{tag}: {e.get('content', '')}")
+    return f"检索命中 {len(lines)} 条微信归档记录：\n" + "\n".join(lines)
+
+
+def summarize_group_messages(
+    chat_name: str,
+    since: str = "today",
+    until: str = "",
+    query: str = "",
+    limit: int = 300,
+) -> str:
+    """调用 wx_bot 对指定微信群某时间段的归档聊天记录生成结构化总结。"""
+    ok_name, resolved, err = resolve_chat_name(chat_name)
+    if not ok_name:
+        return err
+
+    payload: dict[str, Any] = {
+        "chat": resolved,
+        "since": (since or "today").strip() or "today",
+        "limit": max(10, min(1000, int(limit or 300))),
+    }
+    if (until or "").strip():
+        payload["until"] = until.strip()
+    if (query or "").strip():
+        payload["query"] = query.strip()
+
+    ok, data = _req_json("POST", "/archive/summarize", payload, timeout_override=45.0)
+    if not ok or not isinstance(data, dict):
+        return str(data)
+    if not data.get("ok"):
+        return str(data.get("error") or "微信群总结失败")
+    summary = str(data.get("summary") or "").strip()
+    count = int(data.get("count") or 0)
+    first_ts = str(data.get("first_timestamp") or "")
+    last_ts = str(data.get("last_timestamp") or "")
+    header = (
+        f"【微信群「{resolved}」总结｜共 {count} 条（{first_ts} ~ {last_ts}）】\n"
+        if count > 0 and first_ts
+        else f"【微信群「{resolved}」总结】\n"
+    )
+    return header + summary
 
 
 def send_group_message(chat_name: str, message: str, at_users: list[str] | None = None, at_all: bool = False) -> str:

@@ -690,7 +690,8 @@ class JarvisHandler(BaseHTTPRequestHandler):
             p = str(body.get("path") or "/status").strip()
             if not p.startswith("/") or ".." in p:
                 return self._json({"ok": False, "error": "invalid path"}, code=400)
-            ok_wx, data_or_err = wxbot._req_json(m, p, body.get("payload"))
+            to_override = 45.0 if p.startswith("/archive/summarize") else (18.0 if p == "/send" else None)
+            ok_wx, data_or_err = wxbot._req_json(m, p, body.get("payload"), timeout_override=to_override)
             if ok_wx:
                 return self._json({"ok": True, "data": data_or_err})
             return self._json({"ok": False, "error": str(data_or_err)})

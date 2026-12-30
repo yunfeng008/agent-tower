@@ -86,6 +86,8 @@ TOOL_LABELS_ZH: dict[str, str] = {
     "list_recent_emails": "查阅收件箱邮件",
     "query_github": "查询 GitHub 动态",
     "query_wechat_group": "查看微信群记录",
+    "search_wechat_archive": "检索微信群历史归档",
+    "summarize_wechat_group": "总结微信群聊天记录",
     "send_wechat_group": "准备发微信群消息",
     "control_wechat_bot": "控制微信机器人",
     "inspect_tool": "查阅扩展工具参数",
@@ -449,7 +451,61 @@ def build_tool_schemas() -> list[dict[str, Any]]:
         )
     if wxbot.get_status().get("enabled"):
         schemas.extend([
-            {"type": "function", "function": {"name": "query_wechat_group", "description": "读取白名单微信群的真实聊天记录。", "parameters": {"type": "object", "properties": {"chat_name": {"type": "string"}, "sender": {"type": "string"}}, "required": ["chat_name"]}}},
+            {
+                "type": "function",
+                "function": {
+                    "name": "query_wechat_group",
+                    "description": "按时间范围读取白名单微信群的永久归档聊天记录（含后台无焦点窗口 OCR 补录；不传 chat_name 时列出已归档群清单）。",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "chat_name": {"type": "string", "description": "微信群名（支持口语简写如“家人群”；留空则返回已归档群清单）"},
+                            "sender": {"type": "string", "description": "可选：按发言人昵称过滤"},
+                            "since": {"type": "string", "description": "可选：开始时间（支持 today/yesterday/24h/7d/YYYY-MM-DD）"},
+                            "until": {"type": "string", "description": "可选：结束时间（YYYY-MM-DD 或日期时间）"},
+                            "limit": {"type": "integer", "description": "可选：最多返回条数，默认 80"},
+                        },
+                        "required": [],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "search_wechat_archive",
+                    "description": "在微信永久聊天归档中按关键词、群名、发言人或时间段全文检索历史消息。",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "query": {"type": "string", "description": "检索关键词（空格分隔多词 AND 匹配）"},
+                            "chat_name": {"type": "string", "description": "可选：限定某个微信群名，留空搜全部归档群"},
+                            "sender": {"type": "string", "description": "可选：按发言人过滤"},
+                            "since": {"type": "string", "description": "可选：开始时间（today/yesterday/24h/7d/YYYY-MM-DD）"},
+                            "until": {"type": "string", "description": "可选：结束时间"},
+                            "limit": {"type": "integer", "description": "可选：最多返回条数，默认 40"},
+                        },
+                        "required": ["query"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "summarize_wechat_group",
+                    "description": "自动拉取指定微信群在某时间段内的永久归档记录并生成结构化要点总结（核心议题/待办/风险）。",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "chat_name": {"type": "string", "description": "目标微信群名"},
+                            "since": {"type": "string", "description": "开始时间，默认 today（支持 yesterday/24h/7d/YYYY-MM-DD）"},
+                            "until": {"type": "string", "description": "可选：结束时间"},
+                            "query": {"type": "string", "description": "可选：重点关注的问题或主题"},
+                            "limit": {"type": "integer", "description": "可选：最多纳入总结的消息条数，默认 300"},
+                        },
+                        "required": ["chat_name"],
+                    },
+                },
+            },
             {"type": "function", "function": {"name": "send_wechat_group", "description": "往白名单微信群发消息（首次调用强制暂存等主人确认）。", "parameters": {"type": "object", "properties": {"chat_name": {"type": "string"}, "message": {"type": "string"}, "at_users": {"type": "array", "items": {"type": "string"}}, "at_all": {"type": "boolean"}}, "required": ["chat_name", "message"]}}},
             {"type": "function", "function": {"name": "control_wechat_bot", "description": "暂停或恢复微信机器人。", "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["pause", "resume"]}}, "required": ["action"]}}},
         ])
@@ -802,7 +858,33 @@ def execute_tool(name: str, args: dict[str, Any]) -> str:
                 limit=int(args.get("limit") or 8),
             )
         if name == "query_wechat_group":
-            return wxbot.read_group_messages(str(args.get("chat_name") or ""), str(args.get("sender") or ""))
+            chat_nm = str(args.get("chat_name") or "").strip()
+            if not chat_nm:
+                return wxbot.list_archived_chats()
+            return wxbot.read_group_messages(
+                chat_nm,
+                sender=str(args.get("sender") or ""),
+                limit=int(args.get("limit") or 80),
+                since=str(args.get("since") or ""),
+                until=str(args.get("until") or ""),
+            )
+        if name == "search_wechat_archive":
+            return wxbot.search_group_messages(
+                query=str(args.get("query") or ""),
+                chat_name=str(args.get("chat_name") or ""),
+                sender=str(args.get("sender") or ""),
+                since=str(args.get("since") or ""),
+                until=str(args.get("until") or ""),
+                limit=int(args.get("limit") or 40),
+            )
+        if name == "summarize_wechat_group":
+            return wxbot.summarize_group_messages(
+                chat_name=str(args.get("chat_name") or ""),
+                since=str(args.get("since") or "today"),
+                until=str(args.get("until") or ""),
+                query=str(args.get("query") or ""),
+                limit=int(args.get("limit") or 300),
+            )
         if name == "send_wechat_group":
             chat_raw = str(args.get("chat_name") or "").strip()
             msg = str(args.get("message") or "").strip()
