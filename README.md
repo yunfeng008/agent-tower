@@ -6,6 +6,10 @@
 >
 > 纯 Python 3.9+ 标准库零外部依赖 · 单命令秒起 · `local/` 严格隐私隔离 · Apache-2.0 开源。
 
+<p align="center">
+  <img src="./assets/demo.gif" alt="agent-tower 多 CLI 调度与 Zero-Token 手机审批演示" width="900" />
+</p>
+
 ---
 
 ## 核心卖点（为什么不又是一个泛用 AI 聊天壳？）
