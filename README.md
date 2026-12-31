@@ -4,7 +4,7 @@
 >
 > **榨干你本机已订阅的 7+ 个编码 CLI，遇分歧彻底退出进程（0 Token 等拍板），手机收到脱敏推送后直接回个数字 `1` / `2` / `0` 继续干活。**
 >
-> 纯 Python 3.9+ 标准库零外部依赖 · 单命令秒起 · `local/` 严格隐私隔离 · MIT 开源。
+> 纯 Python 3.9+ 标准库零外部依赖 · 单命令秒起 · `local/` 严格隐私隔离 · Apache-2.0 开源。
 
 ---
 
@@ -134,4 +134,9 @@ python3 -m unittest discover -s tests -v
 
 ## License
 
-[MIT](./LICENSE)
+Copyright 2026 yunfeng008
+
+本项目采用 **Apache License 2.0 ([Apache-2.0](./LICENSE))** 开源许可：
+- 个人与商业团队均可免费使用、修改、集成与分发（包含明确的专利授权条款）；
+- 分发或衍生作品须保留原作者版权声明、[LICENSE](./LICENSE) 与 [NOTICE](./NOTICE)，并在修改过的文件中注明变更；
+- 本许可不授予项目名称或商标的官方背书使用权。
