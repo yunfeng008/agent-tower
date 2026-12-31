@@ -1,0 +1,28 @@
+name: 功能建议 / 新 CLI 或通道适配
+description: 提出新功能建议、新编码 CLI 适配或新的通知审批通道需求
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 想解决什么问题或场景？
+      placeholder: 描述你的工作流痛点或希望接入的 CLI / 通知通道
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的方案或交互方式
+      placeholder: 描述希望的配置格式、CLI 命令或审批交互体验
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: pr_willing
+    attributes:
+      label: 参与意愿（可选）
+      options:
+        - label: 我愿意提交 PR 一起共建
+          required: false

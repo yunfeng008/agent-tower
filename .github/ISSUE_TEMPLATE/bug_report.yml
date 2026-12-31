@@ -1,0 +1,63 @@
+name: Bug 反馈 / CLI 或通道兼容问题
+description: 反馈调度异常、审批挂起/唤醒问题、编码 CLI 适配或推送通道报错
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请先运行 `python3 -m open_jarvis check` 收集基础环境信息。
+        **安全提醒**：请务必脱敏 API Key、Webhook Secret、Bearer 令牌、公网 IP 及本地敏感路径。
+
+  - type: input
+    id: env
+    attributes:
+      label: 操作系统与 Python 版本
+      placeholder: 例如：macOS 15.3 (arm64) / Ubuntu 24.04 + Python 3.11
+    validations:
+      required: true
+
+  - type: input
+    id: components
+    attributes:
+      label: 涉及的编码 CLI 或审批通道（可选）
+      placeholder: 例如：claude / codex / gemini / 企微 / 飞书 / Web Push / wx-copilot-mac
+    validations:
+      required: false
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题现象与复现步骤
+      description: 描述触发方式、预期行为和实际结果
+      placeholder: |
+        1. 执行了什么命令或触发了什么事件
+        2. 预期行为是什么
+        3. 实际发生了什么（附关键报错）
+    validations:
+      required: true
+
+  - type: textarea
+    id: check_output
+    attributes:
+      label: "python3 -m open_jarvis check 输出（请先脱敏）"
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: trace
+    attributes:
+      label: 补充 why 决策链或日志片段（可选，请先脱敏）
+      description: 可运行 `python3 -m open_jarvis why <TICKET_ID>` 获取相关工单审计链
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 提交前自检
+      options:
+        - label: 我已脱敏所有 API Key、Webhook 密钥、内网/公网 IP 与个人隐私数据
+          required: true

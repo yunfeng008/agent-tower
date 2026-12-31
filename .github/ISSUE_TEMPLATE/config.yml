@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 配置交流与使用分享（Discussions）
+    url: https://github.com/yunfeng008/agent-tower/discussions
+    about: 部署配置、通道接入技巧、工作流分享或非 Bug 类提问，请前往 Discussions 讨论区
