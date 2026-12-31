@@ -650,6 +650,8 @@ class JarvisHandler(BaseHTTPRequestHandler):
             return self._json(evolution.accept_proposal(str(body.get("id") or "")))
         if u.path == "/api/jarvis/evolution/dismiss":
             return self._json(evolution.dismiss_proposal(str(body.get("id") or "")))
+        if u.path == "/api/jarvis/evolution/dismiss_all":
+            return self._json(evolution.dismiss_all_proposals())
         if u.path == "/api/jarvis/evolution/delete_lesson":
             return self._json(evolution.delete_project_lesson(str(body.get("id") or "")))
 

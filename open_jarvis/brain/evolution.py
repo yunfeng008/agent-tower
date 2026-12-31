@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 import hashlib
 import json
 import os
@@ -166,10 +167,57 @@ def _now_str() -> str:
 # 技能进化提案队列（skill_proposals.json）
 # ----------------------------------------------------------------------
 
-def _load_proposals_raw() -> list[dict[str, Any]]:
+MAX_PENDING_PROPOSALS = 5
+PROPOSAL_EXPIRE_DAYS = 14
+
+
+def _parse_ts(ts_str: str) -> datetime | None:
+    s = (ts_str or "").strip()
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+        try:
+            return datetime.strptime(s[:19], fmt)
+        except Exception:
+            pass
+    return None
+
+
+def _prune_pending_proposals(items: list[dict[str, Any]], *, now_dt: datetime | None = None) -> tuple[list[dict[str, Any]], bool]:
+    """清理超期（14天）与超额（仅保留最新 5 条）的待采纳提案，防止长期未看越积越多。"""
+    now = now_dt or now_local().replace(tzinfo=None)
+    cutoff = now - timedelta(days=PROPOSAL_EXPIRE_DAYS)
+    changed = False
+    active_indices: list[int] = []
+
+    for idx, it in enumerate(items):
+        if str(it.get("status") or "pending") != "pending":
+            continue
+        dt = _parse_ts(str(it.get("created_at") or ""))
+        if dt is not None and dt < cutoff:
+            it["status"] = "expired"
+            it["resolved_at"] = _now_str()
+            changed = True
+        else:
+            active_indices.append(idx)
+
+    if len(active_indices) > MAX_PENDING_PROPOSALS:
+        overflow = active_indices[:-MAX_PENDING_PROPOSALS]
+        for idx in overflow:
+            items[idx]["status"] = "expired"
+            items[idx]["resolved_at"] = _now_str()
+            changed = True
+
+    return items, changed
+
+
+def _load_proposals_raw(*, prune: bool = True) -> list[dict[str, Any]]:
     with _LOCK:
         d = _read_json(_proposals_path(), [])
-        return [x for x in d if isinstance(x, dict) and x.get("id")] if isinstance(d, list) else []
+        items = [x for x in d if isinstance(x, dict) and x.get("id")] if isinstance(d, list) else []
+        if prune and items:
+            items, changed = _prune_pending_proposals(items)
+            if changed:
+                _atomic_write_json(_proposals_path(), items[-50:])
+        return items
 
 
 def list_proposals(*, status: str = "pending") -> list[dict[str, Any]]:
@@ -228,6 +276,7 @@ def add_proposal(
             "resolved_at": "",
         }
         items.append(item)
+        items, _ = _prune_pending_proposals(items)
         _atomic_write_json(_proposals_path(), items[-50:])
     return {"ok": True, "duplicate": False, "item": item, "message": f"已生成技能进化建议 [{item['id']}]：{clean_name}"}
 
@@ -272,6 +321,8 @@ def accept_proposal(proposal_id: str) -> dict[str, Any]:
 
 def dismiss_proposal(proposal_id: str) -> dict[str, Any]:
     pid = (proposal_id or "").strip()
+    if pid.lower() == "all":
+        return dismiss_all_proposals()
     with _LOCK:
         items = _load_proposals_raw()
         for it in items:
@@ -281,6 +332,22 @@ def dismiss_proposal(proposal_id: str) -> dict[str, Any]:
                 _atomic_write_json(_proposals_path(), items)
                 return {"ok": True, "message": f"已忽略建议「{it.get('name')}」，后续不再重复提醒。"}
     return {"ok": False, "message": f"未找到建议 {pid}"}
+
+
+def dismiss_all_proposals() -> dict[str, Any]:
+    """一键忽略当前全部待采纳提案，且记录为已忽略不再重复打扰。"""
+    with _LOCK:
+        items = _load_proposals_raw(prune=False)
+        cnt = 0
+        ts = _now_str()
+        for it in items:
+            if str(it.get("status") or "pending") == "pending":
+                it["status"] = "dismissed"
+                it["resolved_at"] = ts
+                cnt += 1
+        if cnt > 0:
+            _atomic_write_json(_proposals_path(), items[-50:])
+    return {"ok": True, "dismissed_count": cnt, "message": f"已一键忽略 {cnt} 条待采纳建议。" if cnt else "当前没有待处理的建议。"}
 
 
 # ----------------------------------------------------------------------

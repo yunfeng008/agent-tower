@@ -1634,6 +1634,29 @@ class OpenJarvisCoreTests(unittest.TestCase):
             json.dump({"last_run_at": "2026-12-11 23:00", "last_attempt_date": "2026-12-29"}, f)
         self.assertFalse(evolution.should_run_evolution_catchup(now_dt=datetime(2026, 12, 29, 14, 0)))
 
+    def test_evolution_proposals_cap_expiry_and_dismiss_all(self):
+        from open_jarvis.brain import evolution
+
+        # 写入 7 条待采纳建议，应自动裁剪为仅保留最新 5 条
+        for i in range(7):
+            evolution.add_proposal(name=f"套路建议{i}", instructions=f"步骤 {i}")
+        pending = evolution.list_proposals(status="pending")
+        self.assertEqual(len(pending), evolution.MAX_PENDING_PROPOSALS)
+        self.assertEqual(pending[0]["name"], "套路建议6")
+
+        # 模拟一条超过 14 天的陈旧提案，应自动标记为 expired
+        raw = evolution._load_proposals_raw(prune=False)
+        raw[-1]["created_at"] = "2020-01-01 10:00:00"
+        evolution._atomic_write_json(evolution._proposals_path(), raw)
+        pending_after_expire = evolution.list_proposals(status="pending")
+        self.assertEqual(len(pending_after_expire), evolution.MAX_PENDING_PROPOSALS - 1)
+
+        # 一键全部忽略
+        res = evolution.dismiss_all_proposals()
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["dismissed_count"], evolution.MAX_PENDING_PROPOSALS - 1)
+        self.assertEqual(evolution.list_proposals(status="pending"), [])
+
     def test_privacy_audit_passes(self):
         p = subprocess.run(
             ["/usr/bin/python3", os.path.join(REPO_ROOT, "scripts", "privacy_audit.py")],
