@@ -157,6 +157,48 @@ class TestAlmaApprovalFlow(unittest.TestCase):
                     self.assertEqual(args[2], "edit")
                     self.assertIn("选择 B: 加单测并修校验", args[3])
 
+    def test_notify_text_wx_bot_channel(self) -> None:
+        from open_jarvis.connectors import wxbot
+
+        fake_cfg = {
+            "notifications": {
+                "wx_bot": {"enabled": True, "target": "文件传输助手"},
+            },
+            "connectors": {
+                "wx_bot": {"enabled": True, "base_url": "http://127.0.0.1:8096"},
+            },
+        }
+        with (
+            patch.object(notifier, "load_config", return_value=fake_cfg),
+            patch.object(wxbot, "resolve_chat_name", return_value=(True, "文件传输助手", "")),
+            patch.object(wxbot, "_req_json", return_value=(True, {"ok": True, "status": "sent", "verified": True})) as mock_req,
+            patch("open_jarvis.hub.web_push.list_subscriptions", return_value=[]),
+        ):
+            res = notifier.notify_text(
+                "待拍板 #a1b2",
+                "请回 `1` 同意，顺便测试脱敏 13812345678",
+                event_kind="awaiting_approval",
+                record_inbox=False,
+                async_channels=False,
+            )
+            wx_res = [r for r in res if r.get("channel") == "wx_bot"]
+            self.assertEqual(len(wx_res), 1)
+            self.assertTrue(wx_res[0]["ok"])
+            mock_req.assert_called_once()
+            sent_payload = mock_req.call_args[0][2]
+            self.assertEqual(sent_payload["chat_name"], "文件传输助手")
+            self.assertNotIn("13812345678", sent_payload["text"])
+            self.assertIn("138****5678", sent_payload["text"])
+
+        # 锁屏状态应返回 ok=False，防止误报送达
+        with (
+            patch.object(wxbot, "resolve_chat_name", return_value=(True, "文件传输助手", "")),
+            patch.object(wxbot, "_req_json", return_value=(True, {"ok": True, "status": "screen_locked"})),
+        ):
+            locked = wxbot.send_wechat("文件传输助手", "测试消息")
+            self.assertFalse(locked["ok"])
+            self.assertEqual(locked["status"], "screen_locked")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -163,6 +163,13 @@ def _format_ticket_card(ticket: dict[str, Any], event_kind: str, extra: str = ""
     return title, md
 
 
+def _strip_markdown(text: str) -> str:
+    """移除 Markdown 标题/粗体/反引号语法，同时保留 138****5678 这类脱敏星号。"""
+    s = re.sub(r"(?m)^#{1,6}\s+", "", text or "")
+    s = re.sub(r"\*\*([^\*\n]+?)\*\*", r"\1", s)
+    return s.replace("`", "").strip()
+
+
 def notify_text(
     title: str,
     markdown_body: str,
@@ -205,7 +212,7 @@ def notify_text(
     try:
         from open_jarvis.hub import web_push
         if web_push.list_subscriptions():
-            plain_push = re.sub(r"[#*`]+", "", markdown_body).strip()
+            plain_push = _strip_markdown(markdown_body)
             wp_res = web_push.send_web_push(title, plain_push[:280], tag=event_kind or "open-jarvis")
             results.append({"channel": "web_push", "ok": bool(wp_res.get("ok")), "detail": str(wp_res.get("message") or "")[:120]})
     except Exception as exc:
@@ -244,7 +251,7 @@ def notify_text(
     if wcli_cfg.get("enabled"):
         try:
             from open_jarvis.connectors import wecom as wecom_conn
-            plain = re.sub(r"[#*`]+", "", markdown_body)
+            plain = _strip_markdown(markdown_body)
             ok, msg = wecom_conn.send_reply(plain[:1200], cfg)
             results.append({"channel": "wecom_cli", "ok": ok, "detail": msg})
         except Exception as exc:
@@ -255,7 +262,7 @@ def notify_text(
     if wx_cfg.get("enabled") and wx_cfg.get("target"):
         try:
             from open_jarvis.connectors import wxbot
-            plain = re.sub(r"[#*`]+", "", markdown_body)
+            plain = _strip_markdown(markdown_body)
             res = wxbot.send_wechat(str(wx_cfg["target"]), plain[:900])
             results.append({"channel": "wx_bot", "ok": bool(res.get("ok")), "detail": str(res.get("message") or "")[:120]})
         except Exception as exc:

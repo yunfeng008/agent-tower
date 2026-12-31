@@ -342,10 +342,16 @@ def summarize_group_messages(
     return header + summary
 
 
-def send_group_message(chat_name: str, message: str, at_users: list[str] | None = None, at_all: bool = False) -> str:
+def send_wechat(
+    chat_name: str,
+    message: str,
+    at_users: list[str] | None = None,
+    at_all: bool = False,
+) -> dict[str, Any]:
+    """向 wx_bot 白名单会话发送消息并返回结构化结果（供通知器与内部工具统一调用）。"""
     ok_name, resolved, err = resolve_chat_name(chat_name)
     if not ok_name:
-        return f"安全拦截：{err}"
+        return {"ok": False, "status": "blocked", "chat_name": chat_name, "message": f"安全拦截：{err}"}
     ok, res = _req_json(
         "POST",
         "/send",
@@ -360,21 +366,45 @@ def send_group_message(chat_name: str, message: str, at_users: list[str] | None 
         timeout_override=18.0,
     )
     if not ok:
-        return str(res)
+        return {"ok": False, "status": "request_error", "chat_name": resolved, "message": str(res)}
     if isinstance(res, dict) and res.get("ok"):
-        status = str(res.get("status") or "")
+        status = str(res.get("status") or "sent")
         detail = str(res.get("detail") or res.get("message") or "").strip()
         if status == "screen_locked":
-            return f"发送未执行（Mac 屏幕已锁定或屏保中，已拦截防误报）：{detail or '请解锁屏幕后重试'}"
+            return {
+                "ok": False,
+                "status": status,
+                "chat_name": resolved,
+                "message": f"发送未执行（Mac 屏幕已锁定或屏保中，已拦截防误报）：{detail or '请解锁屏幕后重试'}",
+            }
         if status == "screen_recording_denied":
-            return f"发送未确认（缺少 macOS「屏幕录制」权限）：{detail or '请在系统设置→屏幕录制勾选 WxBot 并重启'}"
+            return {
+                "ok": False,
+                "status": status,
+                "chat_name": resolved,
+                "message": f"发送未确认（缺少 macOS「屏幕录制」权限）：{detail or '请在系统设置→屏幕录制勾选 WxBot 并重启'}",
+            }
         if res.get("verified") is False:
-            return f"发送未通过回查校验（{status or 'unverified'}）：{detail or '请检查微信窗口状态'}"
-        return f"已发送并回查确认，发往「{resolved}」：{message[:80]}"
+            return {
+                "ok": False,
+                "status": status or "unverified",
+                "chat_name": resolved,
+                "message": f"发送未通过回查校验（{status or 'unverified'}）：{detail or '请检查微信窗口状态'}",
+            }
+        return {
+            "ok": True,
+            "status": status,
+            "chat_name": resolved,
+            "message": f"已发送并回查确认，发往「{resolved}」：{message[:80]}",
+        }
     if isinstance(res, dict):
         detail = str(res.get("detail") or res.get("error") or res.get("message") or res)
-        return f"发送失败：{detail}"
-    return f"发送被拒：{res}"
+        return {"ok": False, "status": "failed", "chat_name": resolved, "message": f"发送失败：{detail}"}
+    return {"ok": False, "status": "rejected", "chat_name": resolved, "message": f"发送被拒：{res}"}
+
+
+def send_group_message(chat_name: str, message: str, at_users: list[str] | None = None, at_all: bool = False) -> str:
+    return str(send_wechat(chat_name, message, at_users=at_users, at_all=at_all).get("message") or "")
 
 
 def pause_or_resume(action: str) -> str:
