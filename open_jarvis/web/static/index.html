@@ -1067,15 +1067,7 @@ body.pwa-standalone .sbox{padding-top:max(30px,calc(env(safe-area-inset-top, 0px
         <input type="text" id="memTxt" placeholder="记一条待办或偏好…" onkeydown="if(event.key==='Enter')addMemFromUI()">
         <button class="btn" onclick="addMemFromUI()">添加</button>
       </div>
-      <div class="fpills" id="memCatFilter">
-        <button class="fpill on" data-cat="all" onclick="setMemCatFilter('all')">全部</button>
-        <button class="fpill" data-cat="todo" onclick="setMemCatFilter('todo')">待办</button>
-        <button class="fpill" data-cat="preferences" onclick="setMemCatFilter('preferences')">偏好</button>
-        <button class="fpill" data-cat="people" onclick="setMemCatFilter('people')">人物</button>
-        <button class="fpill" data-cat="project" onclick="setMemCatFilter('project')">项目</button>
-        <button class="fpill" data-cat="goals" onclick="setMemCatFilter('goals')">目标</button>
-        <button class="fpill" data-cat="lesson" onclick="setMemCatFilter('lesson')">经验</button>
-      </div>
+      <div class="fpills" id="memCatFilter"></div>
       <div id="memList">加载中…</div>
     </div>
     <div id="memPanelFiles" style="display:none">
@@ -3833,10 +3825,52 @@ async function deleteSkillUI(id, name){
   await fetch('/api/jarvis/skills/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});
   loadSkillsUI();
 }
+const MEM_CATS=[
+  {key:'todo',label:'待办'},
+  {key:'people',label:'人物'},
+  {key:'preferences',label:'偏好'},
+  {key:'goals',label:'目标'},
+  {key:'profile',label:'画像'},
+  {key:'project',label:'项目'},
+  {key:'lesson',label:'经验'},
+];
 let memCatFilter='all', memItemsCache=[], memLabelsCache={};
+function renderMemCatPills(){
+  const wrap=document.getElementById('memCatFilter');
+  if(!wrap)return;
+  wrap.textContent='';
+  const items=memItemsCache||[];
+  const counts={};
+  items.forEach(x=>{
+    const k=String(x.category||'profile').trim().toLowerCase();
+    counts[k]=(counts[k]||0)+1;
+  });
+  const list=[{key:'all',label:'全部',cnt:items.length}].concat(
+    MEM_CATS.map(c=>({key:c.key,label:c.label,cnt:counts[c.key]||0}))
+  );
+  // 兜底：若后端出现非标准分类也纳入筛选
+  Object.keys(counts).forEach(k=>{
+    if(!MEM_CATS.some(c=>c.key===k)){
+      list.push({key:k,label:(memLabelsCache[k]||k),cnt:counts[k]});
+    }
+  });
+  list.forEach(it=>{
+    const b=document.createElement('button');
+    b.className='fpill'+(memCatFilter===it.key?' on':'');
+    b.dataset.cat=it.key;
+    b.textContent=it.cnt>0?(it.label+' '+it.cnt):it.label;
+    b.onclick=()=>setMemCatFilter(it.key);
+    wrap.appendChild(b);
+  });
+}
 function setMemCatFilter(cat){
   memCatFilter=cat||'all';
-  document.querySelectorAll('#memCatFilter .fpill').forEach(b=>b.classList.toggle('on',b.dataset.cat===memCatFilter));
+  // 点具体分类时同步上方添加下拉框，减少来回切换
+  if(memCatFilter!=='all'){
+    const sel=document.getElementById('memCat');
+    if(sel&&Array.from(sel.options).some(o=>o.value===memCatFilter))sel.value=memCatFilter;
+  }
+  renderMemCatPills();
   renderMemoriesFiltered();
 }
 function renderMemoriesFiltered(){
@@ -3844,14 +3878,18 @@ function renderMemoriesFiltered(){
   box.textContent='';
   const items=memItemsCache||[], labels=memLabelsCache||{};
   if(!items.length){box.textContent='暂无长期记忆。';return;}
-  const cats=memCatFilter==='all'?['todo','people','preferences','goals','profile','project','lesson']:[memCatFilter];
+  const normCat=x=>String(x.category||'profile').trim().toLowerCase();
+  const knownKeys=MEM_CATS.map(c=>c.key);
+  const extraKeys=Array.from(new Set(items.map(normCat))).filter(k=>!knownKeys.includes(k));
+  const cats=memCatFilter==='all'?knownKeys.concat(extraKeys):[memCatFilter];
+  const shortMap=Object.fromEntries(MEM_CATS.map(c=>[c.key,c.label]));
   let rendered=0;
   cats.forEach(cat=>{
-    const sub=items.filter(x=>x.category===cat).reverse();if(!sub.length)return;
+    const sub=items.filter(x=>normCat(x)===cat).reverse();if(!sub.length)return;
     rendered+=sub.length;
     const g=document.createElement('div');g.className='mgroup';
     if(memCatFilter==='all'){
-      const h=document.createElement('h3');h.textContent=(labels[cat]||cat)+' · '+sub.length;g.appendChild(h);
+      const h=document.createElement('h3');h.textContent=(shortMap[cat]||labels[cat]||cat)+' · '+sub.length;g.appendChild(h);
     }
     const card=document.createElement('div');card.className='mgroup-card';
     sub.forEach(it=>{
@@ -3871,6 +3909,7 @@ async function loadMemories(){
   const d=await (await fetch('/api/jarvis/memories')).json();
   memItemsCache=d.items||[];
   memLabelsCache=d.labels||{};
+  renderMemCatPills();
   renderMemoriesFiltered();
 }
 async function loadMemoryFiles(targetFile){
@@ -3916,7 +3955,9 @@ async function triggerDistill(){
 }
 async function addMemFromUI(){
   const inp=document.getElementById('memTxt'),c=inp.value.trim();if(!c)return;inp.value='';
-  await fetch('/api/jarvis/memories/add',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({category:document.getElementById('memCat').value,content:c})});
+  const cat=document.getElementById('memCat').value;
+  await fetch('/api/jarvis/memories/add',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({category:cat,content:c})});
+  if(memCatFilter!=='all'&&memCatFilter!==cat)memCatFilter=cat;
   loadMemories();
 }
 
