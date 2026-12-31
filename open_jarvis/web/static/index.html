@@ -578,6 +578,34 @@ body.pwa-standalone .sbox{padding-top:max(30px,calc(env(safe-area-inset-top, 0px
 .art-frame{width:100%;height:68vh;border:.5px solid var(--line-soft);border-radius:12px;background:#fff}
 .art-img{max-width:100%;height:auto;border-radius:12px;display:block;margin:0 auto}
 .tbody{white-space:pre-wrap;color:var(--text-2);font-size:13px;margin:5px 0}
+.tbody.clamp{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;cursor:pointer}
+.tbody.clamp.exp{display:block;-webkit-line-clamp:unset;overflow:visible}
+.mini-more{margin-top:6px}
+.mini-more summary{
+  list-style:none;display:inline-flex;align-items:center;gap:5px;
+  font-size:12px;font-weight:500;color:var(--text-2);cursor:pointer;user-select:none;padding:2px 0;
+}
+.mini-more summary::-webkit-details-marker{display:none}
+.mini-more summary::before{content:"▸";font-size:10px;transition:transform .15s ease;color:var(--text-3)}
+.mini-more[open] summary::before{transform:rotate(90deg)}
+.mini-more .mini-body{margin-top:8px;display:flex;flex-direction:column;gap:8px}
+.evo-mini{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:8px 12px;margin-bottom:10px;border-radius:12px;
+  background:var(--bg-soft);border:.5px solid var(--line-soft);
+  font-size:12px;color:var(--text-2);
+}
+.mgroup-card{
+  background:var(--bg-soft);border:.5px solid var(--line-soft);border-radius:14px;overflow:hidden;
+}
+.mgroup-card .mitem{
+  background:transparent;border-radius:0;margin-bottom:0;border-bottom:.5px solid var(--line-soft);
+  padding:9px 12px;
+}
+.mgroup-card .mitem:last-child{border-bottom:0}
+.tcard-more{margin-top:8px;padding-top:7px;border-top:.5px solid var(--line-soft)}
+.tcard-more summary{font-size:12px;color:var(--text-3)}
+.tcard-more .tacts{margin-top:6px}
 .tdiff{font-size:12px;color:var(--text-2);background:#ffffff;border:.5px solid var(--line-soft);padding:6px 9px;border-radius:10px;margin-top:6px;white-space:pre-wrap}
 .tacts{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px;align-items:center}
 .tacts input{flex:1;min-width:130px;padding:7px 10px;font-size:14px;background:#fff}
@@ -911,33 +939,38 @@ body.pwa-standalone .sbox{padding-top:max(30px,calc(env(safe-area-inset-top, 0px
       <button class="mact" style="margin-left:auto" onclick="refreshTicketPane()">刷新</button>
     </div>
     <div id="tkPanelTickets">
-      <div id="agentPills" class="apills">正在扫描可用 Agent…</div>
       <div class="tform">
         <div class="trow">
-          <select id="tkAgent" style="flex:1">
-            <option value="auto">自动分流</option>
-            <option value="agy">Antigravity (agy)</option>
-            <option value="codex">OpenAI Codex</option>
-            <option value="minimax">MiniMax (mcode)</option>
-            <option value="claude">Claude Code</option>
-            <option value="gemini">Gemini CLI</option>
-            <option value="zcode">ZCode</option>
-          </select>
-          <select id="tkMode" style="flex:1" onchange="onTkModeChange()">
-            <option value="plan_then_edit">先出方案再改</option>
-            <option value="read">仅只读排查</option>
-            <option value="edit">直接修改(带快照)</option>
-            <option value="write">写作模式</option>
-            <option value="research">深度调研(联网后台报告)</option>
-          </select>
-        </div>
-        <div class="trow">
-          <input type="text" id="tkProj" placeholder="目标项目别名或路径（防派错）" style="flex:1">
-        </div>
-        <div class="trow">
-          <input type="text" id="tkTask" placeholder="输入排查、修复或写作任务…" style="flex:1" onkeydown="if(event.key==='Enter')createTicketFromUI()">
+          <input type="text" id="tkTask" placeholder="输入排查、修复或调研任务，回车派单…" style="flex:1" onkeydown="if(event.key==='Enter')createTicketFromUI()">
           <button class="btn" onclick="createTicketFromUI()">派单</button>
         </div>
+        <details class="mini-more" id="tkOptDetails">
+          <summary id="tkOptSummary">派单选项：自动分流 · 先出方案再改</summary>
+          <div class="mini-body">
+            <div class="trow">
+              <select id="tkAgent" style="flex:1" onchange="updateTkOptSummary()">
+                <option value="auto">自动分流</option>
+                <option value="agy">Antigravity (agy)</option>
+                <option value="codex">OpenAI Codex</option>
+                <option value="minimax">MiniMax (mcode)</option>
+                <option value="claude">Claude Code</option>
+                <option value="gemini">Gemini CLI</option>
+                <option value="zcode">ZCode</option>
+              </select>
+              <select id="tkMode" style="flex:1" onchange="onTkModeChange()">
+                <option value="plan_then_edit">先出方案再改</option>
+                <option value="read">仅只读排查</option>
+                <option value="edit">直接修改(带快照)</option>
+                <option value="write">写作模式</option>
+                <option value="research">深度调研(后台报告)</option>
+              </select>
+            </div>
+            <div class="trow">
+              <input type="text" id="tkProj" placeholder="目标项目名（可选，防派错）" style="flex:1" oninput="updateTkOptSummary()">
+            </div>
+            <div id="agentPills" class="apills" style="margin-bottom:0">正在扫描可用 Agent…</div>
+          </div>
+        </details>
       </div>
       <div id="ticketList">加载中…</div>
     </div>
@@ -1015,10 +1048,10 @@ body.pwa-standalone .sbox{padding-top:max(30px,calc(env(safe-area-inset-top, 0px
 
   <div class="pane" id="memView">
     <div class="mtabs">
-      <button class="mtab on" id="memTabItems" onclick="switchMemTab('items')">记忆条目</button>
-      <button class="mtab" id="memTabFiles" onclick="switchMemTab('files')">档案与日记</button>
-      <button class="mtab" id="memTabSkills" onclick="switchMemTab('skills')">个人套路</button>
-      <button class="mact ok" id="distillBtn" style="margin-left:auto" onclick="triggerDistill()">立即整理</button>
+      <button class="mtab on" id="memTabItems" onclick="switchMemTab('items')">记忆</button>
+      <button class="mtab" id="memTabFiles" onclick="switchMemTab('files')">档案</button>
+      <button class="mtab" id="memTabSkills" onclick="switchMemTab('skills')">套路</button>
+      <button class="mact" id="distillBtn" style="margin-left:auto" onclick="triggerDistill()">整理</button>
     </div>
     <div id="memPanelItems">
       <div class="madd">
@@ -1031,13 +1064,22 @@ body.pwa-standalone .sbox{padding-top:max(30px,calc(env(safe-area-inset-top, 0px
           <option value="project">项目</option>
           <option value="lesson">经验</option>
         </select>
-        <input type="text" id="memTxt" placeholder="添加长期记忆或待办…" onkeydown="if(event.key==='Enter')addMemFromUI()">
+        <input type="text" id="memTxt" placeholder="记一条待办或偏好…" onkeydown="if(event.key==='Enter')addMemFromUI()">
         <button class="btn" onclick="addMemFromUI()">添加</button>
+      </div>
+      <div class="fpills" id="memCatFilter">
+        <button class="fpill on" data-cat="all" onclick="setMemCatFilter('all')">全部</button>
+        <button class="fpill" data-cat="todo" onclick="setMemCatFilter('todo')">待办</button>
+        <button class="fpill" data-cat="preferences" onclick="setMemCatFilter('preferences')">偏好</button>
+        <button class="fpill" data-cat="people" onclick="setMemCatFilter('people')">人物</button>
+        <button class="fpill" data-cat="project" onclick="setMemCatFilter('project')">项目</button>
+        <button class="fpill" data-cat="goals" onclick="setMemCatFilter('goals')">目标</button>
+        <button class="fpill" data-cat="lesson" onclick="setMemCatFilter('lesson')">经验</button>
       </div>
       <div id="memList">加载中…</div>
     </div>
     <div id="memPanelFiles" style="display:none">
-      <div class="mmeta" id="distillMeta" style="margin-bottom:8px">后台整理：每小时增量提炼 · 每晚 23:00 复盘</div>
+      <div class="mmeta" id="distillMeta" style="margin-bottom:8px">每小时增量提炼 · 每晚 23:00 复盘</div>
       <div class="fpills" id="memFilePills"></div>
       <textarea class="meditor" id="memFileEditor" placeholder="选择一个记忆文件查看…"></textarea>
       <div class="bbar" id="memFileSaveBar" style="margin-top:10px">
@@ -1045,30 +1087,28 @@ body.pwa-standalone .sbox{padding-top:max(30px,calc(env(safe-area-inset-top, 0px
       </div>
     </div>
     <div id="memPanelSkills" style="display:none">
-      <div class="pushbar" id="evoBar">
-        <div class="pinfo">
-          <div style="font-weight:600">🧬 自动学习与技能进化</div>
-          <div class="psub" id="evoMeta">每晚 23:00 自动复盘近期对话与工单，提炼新套路和避坑经验</div>
-        </div>
-        <div class="pacts">
-          <button class="mact ok" id="evoRunBtn" onclick="triggerEvolutionNow()">立即复盘</button>
-        </div>
+      <div class="evo-mini" id="evoBar">
+        <span id="evoMeta" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">每晚 23:00 自动复盘提炼套路</span>
+        <button class="mact" id="evoRunBtn" style="flex:none" onclick="triggerEvolutionNow()">立即复盘</button>
       </div>
       <div id="evoProposalsBox" style="display:none;margin-bottom:12px"></div>
-      <div class="skform">
-        <input type="hidden" id="skEditId" value="">
-        <input type="text" id="skName" placeholder="套路名称（如：每周复盘周报 / 公众号初稿整理）">
-        <input type="text" id="skTriggers" placeholder="触发词（逗号分隔，如：写周报, 本周复盘）">
-        <input type="text" id="skDesc" placeholder="一句话简介（用于按需检索，不占上下文）">
-        <textarea id="skBody" placeholder="写明固定执行步骤与输出格式要求…"></textarea>
-        <div class="bbar" style="margin-top:2px">
-          <button class="btn" id="skSaveBtn" onclick="saveSkillFromUI()">保存套路</button>
-          <button class="btn sec" id="skResetBtn" onclick="resetSkillForm()" style="display:none">取消编辑</button>
+      <details class="mini-more" id="skFormWrap" style="margin:0 0 12px">
+        <summary id="skFormSummary" style="color:var(--accent);font-weight:600">+ 新建个人套路</summary>
+        <div class="skform" style="margin-top:8px;margin-bottom:0">
+          <input type="hidden" id="skEditId" value="">
+          <input type="text" id="skName" placeholder="套路名称（如：每周复盘周报）">
+          <input type="text" id="skTriggers" placeholder="触发词（逗号分隔，如：写周报, 本周复盘）">
+          <input type="text" id="skDesc" placeholder="一句话简介（可选）">
+          <textarea id="skBody" placeholder="写明固定执行步骤与输出格式要求…"></textarea>
+          <div class="bbar" style="margin-top:2px">
+            <button class="btn" id="skSaveBtn" onclick="saveSkillFromUI()">保存套路</button>
+            <button class="btn sec" id="skResetBtn" onclick="resetSkillForm()" style="display:none">取消</button>
+          </div>
         </div>
-      </div>
+      </details>
       <div id="skillList">加载中…</div>
       <div id="evoLessonsWrap" style="display:none;margin-top:14px">
-        <div class="ssec" style="margin-left:2px">项目工单避坑经验（自动带给施工 Agent）</div>
+        <div class="ssec" style="margin-left:2px">工单避坑经验</div>
         <div id="evoLessonsList"></div>
       </div>
     </div>
@@ -1126,7 +1166,7 @@ body.pwa-standalone .sbox{padding-top:max(30px,calc(env(safe-area-inset-top, 0px
         <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
         <span id="briefTabBadge" class="dock-dot"></span>
       </button>
-      <button class="dock-btn" id="dockMem" title="三层记忆与套路" onclick="switchView('mem')">
+      <button class="dock-btn" id="dockMem" title="记忆与套路" onclick="switchView('mem')">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/></svg>
       </button>
     </div>
@@ -1144,7 +1184,7 @@ body.pwa-standalone .sbox{padding-top:max(30px,calc(env(safe-area-inset-top, 0px
       <div class="snav" id="navMainChat" onclick="switchThread('main',true)"><span>主聊天</span></div>
       <div class="snav" id="navTickets" onclick="closeSidebar();switchView('tickets')"><span>工单控制塔</span><span id="tkBadge" class="badge"></span></div>
       <div class="snav" id="navBrief" onclick="closeSidebar();switchView('brief')"><span>早报与计划</span><span id="briefBadge" class="badge"></span></div>
-      <div class="snav" id="navMem" onclick="closeSidebar();switchView('mem')"><span>三层记忆与套路</span></div>
+      <div class="snav" id="navMem" onclick="closeSidebar();switchView('mem')"><span>记忆与套路</span></div>
       <div class="ssec" id="sideSecLabel">旁聊</div>
       <div id="sideThreadList">加载中…</div>
     </div>
@@ -2076,14 +2116,14 @@ function syncHeaderForView(){
     el.textContent=(currentThreadId==='main')?ASSISTANT_DISPLAY:(currentThreadTitle||'旁聊');
     if(!recording&&!aqRunning)statusEl.textContent='就绪';
   }else if(currentView==='tickets'){
-    el.textContent='工单控制塔';
-    statusEl.textContent='代码协同 · 后台深度调研';
+    el.textContent='工单';
+    statusEl.textContent='派单协同 · 后台调研';
   }else if(currentView==='brief'){
     el.textContent='早报与计划';
-    statusEl.textContent='今日早报 · 计划盯盘 · 主动通知';
+    statusEl.textContent='早报 · 计划 · 通知';
   }else if(currentView==='mem'){
-    el.textContent='三层记忆与套路';
-    statusEl.textContent='MEMORY.md · 日记 · Personal Skills';
+    el.textContent='记忆与套路';
+    statusEl.textContent='记忆 · 档案 · 套路';
   }
 }
 function switchView(view, opts){
@@ -2112,6 +2152,16 @@ function switchView(view, opts){
   else if(v==='mem'){switchMemTab((opts&&opts.memTab)||'items', opts&&opts.memFile);}
   else{chatEl.scrollTop=chatEl.scrollHeight;}
 }
+function updateTkOptSummary(){
+  const sum=document.getElementById('tkOptSummary');
+  if(!sum)return;
+  const agEl=document.getElementById('tkAgent');
+  const mdEl=document.getElementById('tkMode');
+  const proj=(document.getElementById('tkProj').value||'').trim();
+  const agTxt=agEl.disabled?'自动':(agEl.options[agEl.selectedIndex]?agEl.options[agEl.selectedIndex].textContent:'自动分流');
+  const mdTxt=mdEl.options[mdEl.selectedIndex]?mdEl.options[mdEl.selectedIndex].textContent:'先出方案再改';
+  sum.textContent='派单选项：'+agTxt+' · '+mdTxt+(proj?(' · '+proj):'');
+}
 function onTkModeChange(){
   const m=document.getElementById('tkMode').value;
   const proj=document.getElementById('tkProj');
@@ -2122,10 +2172,11 @@ function onTkModeChange(){
     task.placeholder='输入要深度调研对比的主题或粘贴网址…';
     ag.disabled=true;
   }else{
-    proj.placeholder='目标项目别名或路径（防派错）';
-    task.placeholder='输入排查、修复或写作任务…';
+    proj.placeholder='目标项目名（可选，防派错）';
+    task.placeholder='输入排查、修复或调研任务，回车派单…';
     ag.disabled=false;
   }
+  updateTkOptSummary();
 }
 let ticketSubTab='tickets', artFilterKind='all';
 let activeArtifactId='', activeArtifactMeta=null, activeArtifactRawText='', activeArtifactShowRaw=false;
@@ -2474,66 +2525,93 @@ async function toggleTicketTrace(tid, hostEl, btnEl){
 function renderTicketCard(t){
   const c=document.createElement('div');c.className='tcard '+(t.status||'');
   const h=document.createElement('div');h.className='thead';
-  const st=document.createElement('span');st.className='tst';st.textContent=(TK_ST[t.status]||t.status)+' · '+t.agent+' · '+(t.project_name||'');
-  if(t.codebaton_enabled){const cb=document.createElement('span');cb.className='cbtag';cb.textContent='🏃 codebaton';st.appendChild(cb);}
-  if(t.image_paths&&t.image_paths.length){const ib=document.createElement('span');ib.className='cbtag';ib.textContent='🖼 原图×'+t.image_paths.length;st.appendChild(ib);}
+  const st=document.createElement('span');st.className='tst';
+  st.textContent=(TK_ST[t.status]||t.status)+' · '+t.agent+(t.project_name?(' · '+t.project_name):'');
+  if(t.codebaton_enabled){const cb=document.createElement('span');cb.className='cbtag';cb.textContent='codebaton';st.appendChild(cb);}
+  if(t.image_paths&&t.image_paths.length){const ib=document.createElement('span');ib.className='cbtag';ib.textContent='附图×'+t.image_paths.length;st.appendChild(ib);}
   const deadCnt=(t.dead_ends||[]).length;
-  if(deadCnt>0){const db=document.createElement('span');db.className='dead-pill';db.textContent='✕ 死路×'+deadCnt;st.appendChild(db);}
-  const id=document.createElement('span');id.className='mmeta';id.textContent=t.id+(t.elapsed_sec?(' · '+t.elapsed_sec+'s'):'');
+  if(deadCnt>0){const db=document.createElement('span');db.className='dead-pill';db.textContent='死路×'+deadCnt;st.appendChild(db);}
+  const shortId=(t.id||'').length>6?('#'+(t.id||'').slice(-4)):(t.id||'');
+  const id=document.createElement('span');id.className='mmeta';id.title=t.id||'';
+  id.textContent=shortId+(t.elapsed_sec?(' · '+t.elapsed_sec+'s'):'');
   h.appendChild(st);h.appendChild(id);c.appendChild(h);
+
   const ti=document.createElement('div');ti.style.fontWeight='600';ti.textContent=t.title||'';c.appendChild(ti);
-  const bd=document.createElement('div');bd.className='tbody';bd.textContent=t.approval_prompt||t.result_summary||t.route_reason||'';c.appendChild(bd);
-  if(t.diff_summary||t.gate_result){const df=document.createElement('div');df.className='tdiff';df.textContent=(t.diff_summary?('📁 '+t.diff_summary):'')+(t.gate_result?(' | 🛡 '+t.gate_result):'');c.appendChild(df);}
+  const bodyTxt=t.approval_prompt||t.result_summary||t.route_reason||'';
+  if(bodyTxt){
+    const bd=document.createElement('div');
+    bd.className='tbody'+(t.status==='awaiting_approval'?'':' clamp');
+    bd.textContent=bodyTxt;
+    if(t.status!=='awaiting_approval'){
+      bd.title='点击展开或收起';
+      bd.onclick=()=>bd.classList.toggle('exp');
+    }
+    c.appendChild(bd);
+  }
+  if(t.diff_summary||t.gate_result){
+    const df=document.createElement('div');df.className='tdiff';
+    df.textContent=[t.diff_summary,t.gate_result].filter(Boolean).join(' · ');
+    c.appendChild(df);
+  }
+
   const acts=document.createElement('div');acts.className='tacts';
+  let moreWrap=null;
+
   if(t.status==='awaiting_approval'){
     const opts=t.approval_options||[];
     if(opts.length){
       const og=document.createElement('div');og.className='fork-opts';
       opts.forEach(o=>{
         const ob=document.createElement('button');ob.className='fork-btn';
-        ob.textContent='▸ '+(o.key||'A')+' · '+(o.label||'');
+        ob.textContent=(o.key||'A')+' · '+(o.label||'');
         ob.onclick=()=>actTicket(t.id,'approve','选择 '+(o.key||'')+': '+(o.label||''),'');
         og.appendChild(ob);
       });
       c.appendChild(og);
     }
-    const fb=document.createElement('input');fb.type='text';fb.placeholder=opts.length?'或手输补充说明…':'补充说明…';
-    if(!opts.length){
-      const b1=document.createElement('button');b1.className='mact ok';b1.textContent='✅ 批准';b1.onclick=()=>actTicket(t.id,'approve',fb.value,'');
-      acts.appendChild(fb);acts.appendChild(b1);
-    }else{
-      const b1=document.createElement('button');b1.className='mact ok';b1.textContent='批准';b1.onclick=()=>actTicket(t.id,'approve',fb.value,'');
-      acts.appendChild(fb);acts.appendChild(b1);
-    }
-    const b2=document.createElement('button');b2.className='mact del';b2.textContent='❌ 拒绝';b2.onclick=()=>actTicket(t.id,'reject',fb.value,'');
-    acts.appendChild(b2);
+    const fb=document.createElement('input');fb.type='text';fb.placeholder=opts.length?'补充说明（可选）…':'补充说明…';
+    const b1=document.createElement('button');b1.className='mact ok';b1.textContent='批准';b1.onclick=()=>actTicket(t.id,'approve',fb.value,'');
+    const b2=document.createElement('button');b2.className='mact del';b2.textContent='拒绝';b2.onclick=()=>actTicket(t.id,'reject',fb.value,'');
+    acts.appendChild(fb);acts.appendChild(b1);acts.appendChild(b2);
   }else if(['done','failed','rolled_back','cancelled'].includes(t.status)){
     if(t.mode==='research'){
       if(t.status==='done'){
-        const brep=document.createElement('button');brep.className='mact ok';brep.textContent='📄 查看完整报告';brep.onclick=()=>openTicketReport(t.id,t.title);
+        const brep=document.createElement('button');brep.className='mact ok';brep.textContent='查看报告';brep.onclick=()=>openTicketReport(t.id,t.title);
         acts.appendChild(brep);
       }
-      const br=document.createElement('button');br.className='mact';br.textContent='🔄 重跑调研';br.onclick=()=>actTicket(t.id,'retry','','researcher');
-      acts.appendChild(br);
+      moreWrap=document.createElement('details');moreWrap.className='mini-more tcard-more';
+      const ms=document.createElement('summary');ms.textContent='更多操作';moreWrap.appendChild(ms);
+      const ma=document.createElement('div');ma.className='tacts';
+      const br=document.createElement('button');br.className='mact';br.textContent='重跑调研';br.onclick=()=>actTicket(t.id,'retry','','researcher');
+      ma.appendChild(br);moreWrap.appendChild(ma);
     }else{
+      moreWrap=document.createElement('details');moreWrap.className='mini-more tcard-more';
+      const ms=document.createElement('summary');ms.textContent='重试或回滚';moreWrap.appendChild(ms);
+      const ma=document.createElement('div');ma.className='tacts';
       const sel=document.createElement('select');
       (availAgents.length?availAgents:['agy','codex','minimax','claude','zcode']).forEach(a=>{const o=document.createElement('option');o.value=a;o.textContent='改派 '+a;if(a===t.agent)o.selected=true;sel.appendChild(o);});
-      const br=document.createElement('button');br.className='mact';br.textContent='🔄 重试';br.onclick=()=>actTicket(t.id,'retry','',sel.value);
-      acts.appendChild(sel);acts.appendChild(br);
-      if(t.status==='done'&&t.snapshot_path){const rb=document.createElement('button');rb.className='mact del';rb.textContent='⏪ 回滚';rb.onclick=()=>{if(confirm('确认回滚快照？'))actTicket(t.id,'rollback','','');};acts.appendChild(rb);}
+      const br=document.createElement('button');br.className='mact';br.textContent='重试';br.onclick=()=>actTicket(t.id,'retry','',sel.value);
+      ma.appendChild(sel);ma.appendChild(br);
+      if(t.status==='done'&&t.snapshot_path){
+        const rb=document.createElement('button');rb.className='mact del';rb.textContent='回滚快照';
+        rb.onclick=()=>{if(confirm('确认回滚快照？'))actTicket(t.id,'rollback','','');};
+        ma.appendChild(rb);
+      }
+      moreWrap.appendChild(ma);
     }
   }
   const arts=t.artifact_ids||[];
   if(arts.length&&!(t.mode==='research'&&t.status==='done')){
-    const ba=document.createElement('button');ba.className='mact ok';ba.textContent='📦 产物('+arts.length+')';
+    const ba=document.createElement('button');ba.className='mact ok';ba.textContent='产物('+arts.length+')';
     ba.onclick=()=>openArtifact(arts[0]);acts.appendChild(ba);
   }
   const bt=document.createElement('button');bt.className='mact';
-  const lbl=deadCnt>0?('🧭 轨迹/死路('+deadCnt+')'):'🧭 轨迹';
+  const lbl=deadCnt>0?('轨迹('+deadCnt+'死路)'):'轨迹';
   bt.dataset.label=lbl;bt.textContent=lbl;
   bt.onclick=()=>toggleTicketTrace(t.id,c.querySelector('.ttrace'),bt);
   acts.appendChild(bt);
   if(acts.childNodes.length)c.appendChild(acts);
+  if(moreWrap)c.appendChild(moreWrap);
   if(expandedTicketTraces.has(t.id)){
     expandedTicketTraces.delete(t.id);
     toggleTicketTrace(t.id,null,bt);
@@ -3320,7 +3398,7 @@ function switchBriefTab(tab){
   document.getElementById('briefPanelDaily').style.display=(t==='daily')?'':'none';
   document.getElementById('schedPanelTasks').style.display=(t==='tasks')?'':'none';
   document.getElementById('schedPanelInbox').style.display=(t==='inbox')?'':'none';
-  document.getElementById('inboxReadAllBtn').style.display=(t==='inbox')?'':'none';
+  document.getElementById('inboxReadAllBtn').style.display='none';
   document.getElementById('pushBanner').style.display=(t==='daily')?'none':'flex';
   if(t==='daily'){loadBriefingView();}
   else{loadSchedules();refreshPushUI();}
@@ -3343,7 +3421,14 @@ async function loadSchedules(){
   const sbox=document.getElementById('schedList'), ibox=document.getElementById('inboxList');
   try{
     const d=await (await fetch('/api/jarvis/schedules')).json();
-    updateInboxBadges(d.unread_count||0);
+    const unreadCnt=Number(d.unread_count||0);
+    // 点进「主动通知」Tab 即视为已阅，自动清零未读角标，无需手动再点“全部已读”
+    if(currentView==='brief'&&briefTab==='inbox'&&unreadCnt>0){
+      updateInboxBadges(0);
+      fetch('/api/jarvis/inbox/read',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({})}).catch(()=>{});
+    }else{
+      updateInboxBadges(unreadCnt);
+    }
     const items=d.items||[];
     sbox.textContent='';
     if(!items.length){sbox.textContent='暂无计划任务，可在上方添加或直接对贾维斯语音说“明天下午3点提醒我…”。';}
@@ -3651,7 +3736,7 @@ async function loadEvolutionUI(){
         const bd=document.createElement('div');bd.className='scard-body';bd.textContent=(p.instructions||'').slice(0,320);
         card.appendChild(bd);
         const acts=document.createElement('div');acts.className='scard-acts';
-        const ba=document.createElement('button');ba.className='mact ok';ba.textContent='✅ 采纳生效';ba.onclick=()=>acceptProposalUI(p.id);
+        const ba=document.createElement('button');ba.className='mact ok';ba.textContent='采纳生效';ba.onclick=()=>acceptProposalUI(p.id);
         const bdBtn=document.createElement('button');bdBtn.className='mact del';bdBtn.textContent='忽略';bdBtn.onclick=()=>dismissProposalUI(p.id);
         acts.appendChild(ba);acts.appendChild(bdBtn);
         card.appendChild(acts);pBox.appendChild(card);
@@ -3712,6 +3797,10 @@ function editSkillUI(sk){
   document.getElementById('skBody').value=sk.body||'';
   document.getElementById('skSaveBtn').textContent='更新套路';
   document.getElementById('skResetBtn').style.display='';
+  const wrap=document.getElementById('skFormWrap');
+  const sum=document.getElementById('skFormSummary');
+  if(wrap)wrap.open=true;
+  if(sum)sum.textContent='编辑套路：'+(sk.name||sk.id);
   document.getElementById('skName').scrollIntoView({behavior:'smooth',block:'center'});
 }
 function resetSkillForm(){
@@ -3722,6 +3811,10 @@ function resetSkillForm(){
   document.getElementById('skBody').value='';
   document.getElementById('skSaveBtn').textContent='保存套路';
   document.getElementById('skResetBtn').style.display='none';
+  const wrap=document.getElementById('skFormWrap');
+  const sum=document.getElementById('skFormSummary');
+  if(wrap)wrap.open=false;
+  if(sum)sum.textContent='+ 新建个人套路';
 }
 async function saveSkillFromUI(){
   const id=document.getElementById('skEditId').value.trim();
@@ -3740,24 +3833,45 @@ async function deleteSkillUI(id, name){
   await fetch('/api/jarvis/skills/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});
   loadSkillsUI();
 }
-async function loadMemories(){
+let memCatFilter='all', memItemsCache=[], memLabelsCache={};
+function setMemCatFilter(cat){
+  memCatFilter=cat||'all';
+  document.querySelectorAll('#memCatFilter .fpill').forEach(b=>b.classList.toggle('on',b.dataset.cat===memCatFilter));
+  renderMemoriesFiltered();
+}
+function renderMemoriesFiltered(){
   const box=document.getElementById('memList');
-  const d=await (await fetch('/api/jarvis/memories')).json();
-  const items=d.items||[],labels=d.labels||{};box.textContent='';
+  box.textContent='';
+  const items=memItemsCache||[], labels=memLabelsCache||{};
   if(!items.length){box.textContent='暂无长期记忆。';return;}
-  ['todo','people','preferences','goals','profile','project','lesson'].forEach(cat=>{
+  const cats=memCatFilter==='all'?['todo','people','preferences','goals','profile','project','lesson']:[memCatFilter];
+  let rendered=0;
+  cats.forEach(cat=>{
     const sub=items.filter(x=>x.category===cat).reverse();if(!sub.length)return;
-    const g=document.createElement('div');g.className='mgroup';const h=document.createElement('h3');h.textContent=labels[cat]||cat;g.appendChild(h);
+    rendered+=sub.length;
+    const g=document.createElement('div');g.className='mgroup';
+    if(memCatFilter==='all'){
+      const h=document.createElement('h3');h.textContent=(labels[cat]||cat)+' · '+sub.length;g.appendChild(h);
+    }
+    const card=document.createElement('div');card.className='mgroup-card';
     sub.forEach(it=>{
       const row=document.createElement('div');row.className='mitem'+(it.done?' done':'');
       const txt=document.createElement('div');txt.className='mtxt';txt.textContent=it.content;row.appendChild(txt);
       const acts=document.createElement('div');acts.className='macts';
-      if(cat==='todo'&&!it.done){const b=document.createElement('button');b.className='mact ok';b.textContent='✓';b.onclick=async()=>{await fetch('/api/jarvis/memories/done',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:it.id})});loadMemories();};acts.appendChild(b);}
+      if(cat==='todo'&&!it.done){const b=document.createElement('button');b.className='mact ok';b.textContent='完成';b.onclick=async()=>{await fetch('/api/jarvis/memories/done',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:it.id})});loadMemories();};acts.appendChild(b);}
       const bd=document.createElement('button');bd.className='mact del';bd.textContent='删';bd.onclick=async()=>{await fetch('/api/jarvis/memories/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:it.id})});loadMemories();};acts.appendChild(bd);
-      row.appendChild(acts);g.appendChild(row);
+      row.appendChild(acts);card.appendChild(row);
     });
+    g.appendChild(card);
     box.appendChild(g);
   });
+  if(!rendered){box.textContent='该分类下暂无记忆。';}
+}
+async function loadMemories(){
+  const d=await (await fetch('/api/jarvis/memories')).json();
+  memItemsCache=d.items||[];
+  memLabelsCache=d.labels||{};
+  renderMemoriesFiltered();
 }
 async function loadMemoryFiles(targetFile){
   const pills=document.getElementById('memFilePills'),ed=document.getElementById('memFileEditor'),meta=document.getElementById('distillMeta');
@@ -3792,13 +3906,13 @@ async function saveActiveMemFile(){
   loadMemoryFiles();
 }
 async function triggerDistill(){
-  const btn=document.getElementById('distillBtn');btn.disabled=true;btn.textContent='⏳ 整理中…';
+  const btn=document.getElementById('distillBtn');btn.disabled=true;btn.textContent='整理中…';
   try{
     const d=await (await fetch('/api/jarvis/memories/distill',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode:'hourly',force:true})})).json();
     alert(d.message||'整理完成');
     loadMemories();loadMemoryFiles();
   }catch(e){alert('整理失败：'+e);}
-  btn.disabled=false;btn.textContent='✨ 立即整理';
+  btn.disabled=false;btn.textContent='整理';
 }
 async function addMemFromUI(){
   const inp=document.getElementById('memTxt'),c=inp.value.trim();if(!c)return;inp.value='';
